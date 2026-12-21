@@ -81,6 +81,17 @@ class View3D(QWidget):
         except MemoryError:
             self.info.setText("Nedostatek paměti, snižte kvalitu.")
 
+    @staticmethod
+    def _light(z, step_x, step_y):
+        """Jas bodů při světle shora, zleva zezadu (jako stínovaný reliéf map)."""
+        slope_y, slope_x = np.gradient(z, step_y, step_x)
+        normal = np.dstack([-slope_x, slope_y, np.ones_like(z)])
+        normal /= np.linalg.norm(normal, axis=2, keepdims=True)
+        light = np.array([-0.5, 0.5, 0.7], np.float32)
+        light /= np.linalg.norm(light)
+        brightness = 0.4 + 0.75 * np.clip(normal @ light, 0, 1)
+        return np.clip(brightness, 0, 1).reshape(-1, 1).astype(np.float32)
+
     def _build(self, heights, rgba, width_mm, w, h):
         height_mm = width_mm * heights.shape[0] / heights.shape[1]
         z = cv2.resize(heights, (w, h), interpolation=cv2.INTER_AREA)
@@ -101,8 +112,11 @@ class View3D(QWidget):
         else:
             colors[:, :3] = 0.75
 
+        colors[:, :3] *= self._light(z * self.exaggeration.value(),
+                                     width_mm / (w - 1), height_mm / (h - 1))
+
         mesh = gl.GLMeshItem(vertexes=vertexes, faces=faces, vertexColors=colors,
-                             shader="shaded", smooth=True)
+                             shader=None, computeNormals=False)
         if self.mesh is not None:
             self.view.removeItem(self.mesh)
         self.mesh = mesh
