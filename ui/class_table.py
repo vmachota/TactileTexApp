@@ -16,11 +16,14 @@ class ClassTable(QTableWidget):
     def __init__(self):
         super().__init__(0, 7)
         self.setHorizontalHeaderLabels(["Skupina", "Výška (mm)", "Textura",
-                                        "Výška textury (mm)", "Velikost vzoru (mm)",
+                                        "Výška textury (mm)", "Šířka vzoru (mm)",
                                         "Natočení (°)", "Invertovat"])
         self.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.setSelectionBehavior(QTableWidget.SelectRows)
         self.styles = []
+
+    def has_settings(self):
+        return any(style != ClassStyle() for style in self.styles)
 
     def set_classes(self, colors):
         self.styles = [ClassStyle() for _ in colors]

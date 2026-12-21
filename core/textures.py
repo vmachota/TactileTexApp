@@ -25,7 +25,14 @@ def load_tile(path, width_px, invert=False):
             la = np.array(im.convert("RGBA").resize((width_px, height_px))
                           .convert("LA"), np.float32) / 255
             gray, alpha = la[..., 0], la[..., 1]
-    return ((1 - gray) if invert else gray) * alpha
+    if invert:
+        gray = 1 - gray
+    alpha = np.broadcast_to(alpha, gray.shape)
+    visible = gray[alpha > 0.5]
+    # roztažení na plný rozsah, aby výška textury odpovídala zadaným mm
+    if visible.size and visible.max() - visible.min() > 1e-6:
+        gray = np.clip((gray - visible.min()) / (visible.max() - visible.min()), 0, 1)
+    return gray * alpha
 
 
 def sample(tile, ys, xs, angle_deg):

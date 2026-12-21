@@ -1,15 +1,18 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QApplication, QComboBox, QDoubleSpinBox, QFileDialog,
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QStackedWidget, QDoubleSpinBox, QFileDialog,
                                QHBoxLayout, QLabel, QMainWindow, QMessageBox,
                                QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
 from core import classify, depthmap, image_io
 from .class_table import ClassTable
 from .image_view import ImageView
+from .view3d import View3D
 
 
 class MainWindow(QMainWindow):
@@ -17,8 +20,14 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("ReliefMap")
         self.resize(1200, 800)
+        self.fit_depth = True
         self.rgba = self.labels = self.colors = self.heights = None
         self.path = ""
+        self.version = 0          # zvýší se při každé změně nastavení
+        self.job = None           # běžící výpočet: (verze, future)
+        self.executor = ThreadPoolExecutor(max_workers=1)
+        self.delay = QTimer(self, singleShot=True, interval=600)
+        self.poll = QTimer(self, interval=100)
 
         self.open_button = QPushButton("Otevřít obrázek…")
         self.side = QComboBox()
@@ -37,15 +46,21 @@ class MainWindow(QMainWindow):
 
         top = QHBoxLayout()
         for widget in (self.open_button, self.side, self.size, self.size_info,
-                       QLabel("Počet skupin"), self.count, self.classify_button,
-                       QLabel("Zobrazit"), self.view_mode):
+                       QLabel("Počet skupin"), self.count, self.classify_button):
             top.addWidget(widget)
         top.addStretch()
 
         self.image_view, self.depth_view = ImageView(), ImageView()
         previews = QSplitter()
-        previews.addWidget(self.image_view)
-        previews.addWidget(self.depth_view)
+        self.view3d = View3D()
+        self.depth_stack = QStackedWidget()
+        self.depth_stack.addWidget(self.depth_view)
+        self.depth_stack.addWidget(self.view3d)
+        self.depth_mode = QComboBox()
+        self.depth_mode.addItems(["2D depthmapa", "3D pohled"])
+        previews.addWidget(self.panel(self.view_mode, self.image_view))
+        previews.addWidget(self.panel(self.depth_mode, self.depth_stack))
+        previews.setSizes([600, 600])
 
         self.table = ClassTable()
         vertical = QSplitter(Qt.Vertical)
@@ -56,8 +71,10 @@ class MainWindow(QMainWindow):
         self.build_button = QPushButton("Vytvořit depthmapu")
         self.export_button = QPushButton("Exportovat…")
         self.result = QLabel()
+        self.auto = QCheckBox("Generovat po změně")
         bottom = QHBoxLayout()
         bottom.addWidget(self.build_button)
+        bottom.addWidget(self.auto)
         bottom.addWidget(self.result, 1)
         bottom.addWidget(self.export_button)
 
@@ -77,7 +94,37 @@ class MainWindow(QMainWindow):
         self.view_mode.currentIndexChanged.connect(lambda: self.update_image())
         self.table.itemSelectionChanged.connect(self.update_image)
         self.table.changed.connect(self.invalidate)
+        self.depth_mode.currentIndexChanged.connect(self.depth_stack.setCurrentIndex)
+        self.delay.timeout.connect(self.run_build)
+        self.poll.timeout.connect(self.check_build)
+        self.auto.toggled.connect(self.schedule)
         self.update_buttons()
+
+    def panel(self, selector, content):
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(selector, 0, Qt.AlignLeft)
+        layout.addWidget(content, 1)
+        return widget
+
+    def confirm_reset(self):
+        if not self.table.has_settings():
+            return True
+        answer = QMessageBox.question(
+            self, "Ztráta nastavení",
+            "Nastavené hodnoty skupin se ztratí. Chcete pokračovat?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        return answer == QMessageBox.Yes
+
+    def schedule(self):
+        if self.auto.isChecked() and self.labels is not None and self.heights is None:
+            self.delay.start()
+
+    def clear_depth(self):
+        self.depth_view.show_array(None)
+        self.view3d.clear()
+        self.fit_depth = True
 
     @contextmanager
     def busy(self):
@@ -105,10 +152,11 @@ class MainWindow(QMainWindow):
         self.invalidate()
 
     def invalidate(self):
+        self.version += 1
         self.heights = None
-        self.depth_view.show_array(None)
-        self.result.clear()
+        self.result.setText("Depthmapa není aktuální." if self.labels is not None else "")
         self.update_buttons()
+        self.schedule()
 
     def update_buttons(self):
         self.classify_button.setEnabled(self.rgba is not None)
@@ -128,6 +176,8 @@ class MainWindow(QMainWindow):
         self.image_view.show_array(shown, fit)
 
     def open_image(self):
+        if not self.confirm_reset():
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "Otevřít obrázek", "", "Obrázky (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)")
         if not path:
@@ -137,25 +187,50 @@ class MainWindow(QMainWindow):
             self.path = path
             self.labels = self.colors = None
             self.table.set_classes([])
+            self.clear_depth()
             self.view_mode.setCurrentIndex(0)
             self.update_image(fit=True)
             self.size_changed()
 
     def run_classify(self):
+        if not self.confirm_reset():
+            return
         with self.busy():
             self.labels, self.colors = classify.classify(self.rgba, self.count.value())
             self.table.set_classes(self.colors)
+            self.clear_depth()
             self.view_mode.setCurrentIndex(1)
             self.update_image()
             self.invalidate()
 
     def run_build(self):
+        """Spustí výpočet na pozadí, okno zůstane ovladatelné."""
+        if self.labels is None:
+            return
+        self.delay.stop()
+        px_per_mm = self.rgba.shape[1] / self.width_mm()
+        future = self.executor.submit(depthmap.build, self.labels,
+                                      deepcopy(self.table.styles), px_per_mm)
+        self.job = (self.version, future)
+        self.result.setText("Počítám…")
+        self.poll.start()
+
+    def check_build(self):
+        version, future = self.job
+        if not future.done():
+            return
+        self.poll.stop()
+        if version != self.version:  # mezitím se změnilo nastavení
+            self.result.setText("Depthmapa není aktuální.")
+            self.schedule()
+            return
         with self.busy():
-            px_per_mm = self.rgba.shape[1] / self.width_mm()
-            self.heights = depthmap.build(self.labels, self.table.styles, px_per_mm)
+            self.heights = future.result()
             max_mm = float(self.heights.max())
             gray = self.heights / max_mm * 255 if max_mm > 0 else self.heights
-            self.depth_view.show_array(gray.astype(np.uint8), fit=True)
+            self.depth_view.show_array(gray.astype(np.uint8), fit=self.fit_depth)
+            self.fit_depth = False
+            self.view3d.set_data(self.heights, self.rgba, self.width_mm())
             text = f"V eufyMake nastavte výšku {max_mm:.2f} mm."
             if max_mm > 5:
                 text += " Pozor, tiskárna zvládne nejvýš 5 mm."
