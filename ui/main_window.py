@@ -5,11 +5,12 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QStackedWidget, QDoubleSpinBox, QFileDialog,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QProgressDialog, QComboBox, QStackedWidget, QDoubleSpinBox, QFileDialog,
                                QHBoxLayout, QLabel, QMainWindow, QMessageBox,
                                QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
-from core import classify, depthmap, image_io
+from core import classify, depthmap, export_svg, image_io
+from core.svg_source import SvgSource
 from .class_table import ClassTable
 from .image_view import ImageView
 from .view3d import View3D
@@ -18,9 +19,10 @@ from .view3d import View3D
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("ReliefMap")
+        self.setWindowTitle("TactileTex")
         self.resize(1200, 800)
         self.fit_depth = True
+        self.svg = None
         self.rgba = self.labels = self.colors = self.heights = None
         self.path = ""
         self.version = 0          # zvýší se při každé změně nastavení
@@ -29,7 +31,7 @@ class MainWindow(QMainWindow):
         self.delay = QTimer(self, singleShot=True, interval=600)
         self.poll = QTimer(self, interval=100)
 
-        self.open_button = QPushButton("Otevřít obrázek…")
+        self.open_button = QPushButton("Otevřít soubor…")
         self.side = QComboBox()
         self.side.addItems(["Šířka", "Výška"])
         self.size = QDoubleSpinBox()
@@ -37,6 +39,12 @@ class MainWindow(QMainWindow):
         self.size.setValue(150)
         self.size.setSuffix(" mm")
         self.size_info = QLabel()
+        self.count_label = QLabel("Počet skupin")
+        self.dpi = QSpinBox()
+        self.dpi.setRange(50, 2400)
+        self.dpi.setValue(300)
+        self.dpi.setSuffix(" dpi")
+        self.dpi_info = QLabel()
         self.count = QSpinBox()
         self.count.setRange(1, 32)
         self.count.setValue(4)
@@ -46,7 +54,7 @@ class MainWindow(QMainWindow):
 
         top = QHBoxLayout()
         for widget in (self.open_button, self.side, self.size, self.size_info,
-                       QLabel("Počet skupin"), self.count, self.classify_button):
+                       self.dpi_info, self.dpi, self.count_label, self.count, self.classify_button):
             top.addWidget(widget)
         top.addStretch()
 
@@ -56,10 +64,13 @@ class MainWindow(QMainWindow):
         self.depth_stack = QStackedWidget()
         self.depth_stack.addWidget(self.depth_view)
         self.depth_stack.addWidget(self.view3d)
+        self.sync = QCheckBox("Synchronizovat s obrázkem")
+        self.deselect = QPushButton("Zrušit výběr skupiny")
+        self.deselect.setEnabled(False)
         self.depth_mode = QComboBox()
         self.depth_mode.addItems(["2D depthmapa", "3D pohled"])
-        previews.addWidget(self.panel(self.view_mode, self.image_view))
-        previews.addWidget(self.panel(self.depth_mode, self.depth_stack))
+        previews.addWidget(self.panel(self.image_view, self.view_mode, self.deselect))
+        previews.addWidget(self.panel(self.depth_stack, self.depth_mode, self.sync))
         previews.setSizes([600, 600])
 
         self.table = ClassTable()
@@ -95,18 +106,39 @@ class MainWindow(QMainWindow):
         self.table.itemSelectionChanged.connect(self.update_image)
         self.table.changed.connect(self.invalidate)
         self.depth_mode.currentIndexChanged.connect(self.depth_stack.setCurrentIndex)
+        self.depth_mode.currentIndexChanged.connect(lambda i: self.sync.setVisible(i == 0))
+        self.deselect.clicked.connect(self.table.clearSelection)
+        self.table.itemSelectionChanged.connect(
+            lambda: self.deselect.setEnabled(self.table.selectionModel().hasSelection()))
+        self.image_view.view_changed.connect(
+            lambda: self.sync_views(self.image_view, self.depth_view))
+        self.depth_view.view_changed.connect(
+            lambda: self.sync_views(self.depth_view, self.image_view))
+        self.sync.toggled.connect(
+            lambda on: on and self.sync_views(self.image_view, self.depth_view))
         self.delay.timeout.connect(self.run_build)
         self.poll.timeout.connect(self.check_build)
         self.auto.toggled.connect(self.schedule)
+        self.dpi.valueChanged.connect(self.update_info)
+        self.set_mode(None)
         self.update_buttons()
 
-    def panel(self, selector, content):
+    def panel(self, content, *controls):
         widget = QWidget()
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(selector, 0, Qt.AlignLeft)
+        row = QHBoxLayout()
+        for control in controls:
+            row.addWidget(control)
+        row.addStretch()
+        layout.addLayout(row)
         layout.addWidget(content, 1)
         return widget
+
+    def sync_views(self, source, target):
+        """Přenese přiblížení a polohu z jednoho náhledu na druhý."""
+        if self.sync.isChecked() and source.has_image() and target.has_image():
+            target.set_state(source.get_state())
 
     def confirm_reset(self):
         if not self.table.has_settings():
@@ -144,11 +176,29 @@ class MainWindow(QMainWindow):
         h, w = self.rgba.shape[:2]
         return self.size.value() if self.side.currentIndex() == 0 else self.size.value() * w / h
 
-    def size_changed(self):
-        if self.rgba is not None:
+    def set_mode(self, kind):
+        """Ovládací prvky podle typu souboru: None, "raster" nebo "svg"."""
+        for widget in (self.count_label, self.count, self.classify_button):
+            widget.setVisible(kind == "raster")
+        self.dpi.setVisible(kind == "svg")
+        self.dpi_info.setVisible(kind is not None)
+
+    def update_info(self):
+        if self.rgba is None:
+            return
+        width = self.width_mm()
+        if self.svg:
+            ratio = self.svg.height_mm / self.svg.width_mm
+            px = round(width / 25.4 * self.dpi.value())
+            self.dpi_info.setText(f"Export {px} × {round(px * ratio)} px")
+        else:
             h, w = self.rgba.shape[:2]
-            width = self.width_mm()
-            self.size_info.setText(f"Tisk {width:.1f} × {width * h / w:.1f} mm")
+            ratio = h / w
+            self.dpi_info.setText(f"Rozlišení {w / width * 25.4:.0f} dpi")
+        self.size_info.setText(f"Tisk {width:.1f} × {width * ratio:.1f} mm")
+
+    def size_changed(self):
+        self.update_info()
         self.invalidate()
 
     def invalidate(self):
@@ -179,18 +229,45 @@ class MainWindow(QMainWindow):
         if not self.confirm_reset():
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Otevřít obrázek", "", "Obrázky (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)")
+            self, "Otevřít soubor", "",
+            "Obrázky a SVG (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.svg)")
         if not path:
             return
         with self.busy():
-            self.rgba = image_io.load_rgba(path)
-            self.path = path
-            self.labels = self.colors = None
-            self.table.set_classes([])
-            self.clear_depth()
-            self.view_mode.setCurrentIndex(0)
-            self.update_image(fit=True)
-            self.size_changed()
+            if path.lower().endswith(".svg"):
+                self.load_svg(path)
+            else:
+                self.load_raster(path)
+
+    def reset_source(self, kind):
+        self.labels = self.colors = None
+        self.table.set_classes([])
+        self.clear_depth()
+        self.view_mode.setCurrentIndex(0)
+        self.set_mode(kind)
+
+    def load_raster(self, path):
+        self.rgba, dpi = image_io.load_rgba(path)
+        self.svg, self.path = None, path
+        self.reset_source("raster")
+        if dpi:  # velikost z DPI uloženého v souboru, lze přepsat
+            self.side.setCurrentIndex(0)
+            self.size.setValue(self.rgba.shape[1] / dpi * 25.4)
+        self.update_image(fit=True)
+        self.size_changed()
+
+    def load_svg(self, path):
+        svg = SvgSource(path)
+        rgba, labels = svg.preview(1600)
+        self.rgba, self.svg, self.path = rgba, svg, path
+        self.reset_source("svg")
+        self.labels, self.colors = labels, svg.palette
+        self.table.set_classes(self.colors)
+        self.side.setCurrentIndex(0)
+        self.size.setValue(svg.width_mm)
+        self.view_mode.setCurrentIndex(1)
+        self.update_image(fit=True)
+        self.size_changed()
 
     def run_classify(self):
         if not self.confirm_reset():
@@ -230,6 +307,7 @@ class MainWindow(QMainWindow):
             gray = self.heights / max_mm * 255 if max_mm > 0 else self.heights
             self.depth_view.show_array(gray.astype(np.uint8), fit=self.fit_depth)
             self.fit_depth = False
+            self.sync_views(self.image_view, self.depth_view)
             self.view3d.set_data(self.heights, self.rgba, self.width_mm())
             text = f"V eufyMake nastavte výšku {max_mm:.2f} mm."
             if max_mm > 5:
@@ -245,5 +323,33 @@ class MainWindow(QMainWindow):
         if name.lower().endswith(".png"):
             name = name[:-4]
         with self.busy():
-            paths = image_io.export(name, self.rgba, self.heights, self.width_mm())
-            QMessageBox.information(self, "Exportováno", "\n".join(paths))
+            if self.svg:
+                paths = self.export_vector(name)
+            else:
+                paths = image_io.export(name, self.rgba, self.heights, self.width_mm())
+            if paths:
+                QMessageBox.information(self, "Exportováno", "\n".join(paths))
+
+    def export_vector(self, name):
+        """Rasterizace SVG po pruzích v zadaném rozlišení."""
+        dpi, width = self.dpi.value(), self.width_mm()
+        px = round(width / 25.4 * dpi)
+        total = px * round(px * self.svg.height_mm / self.svg.width_mm)
+        if total > 50_000_000 and QMessageBox.question(
+                self, "Velký export",
+                f"Výstup bude mít {total / 1e6:.0f} mil. bodů a bude chvíli trvat. "
+                "Pokračovat?") != QMessageBox.Yes:
+            return None
+        dialog = QProgressDialog("Exportuji…", "Zrušit", 0, 1000, self)
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setMinimumDuration(0)
+
+        def progress(fraction):
+            dialog.setValue(int(fraction * 1000))
+            QApplication.processEvents()
+            return not dialog.wasCanceled()
+
+        try:
+            return export_svg.export(self.svg, deepcopy(self.table.styles), width, dpi, name, progress)
+        finally:
+            dialog.close()

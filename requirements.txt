@@ -3,5 +3,6 @@ Pillow
 numpy
 opencv-python-headless
 resvg_py
+pypng
 pyqtgraph
 PyOpenGL

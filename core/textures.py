@@ -1,5 +1,6 @@
 """Načtení textury a její opakování přes plochu."""
 import io
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -7,6 +8,7 @@ import resvg_py
 from PIL import Image
 
 
+@lru_cache(maxsize=32)
 def load_tile(path, width_px, invert=False):
     """Vrátí jeden vzor jako pole 0..1 (bílá = nejvýš, průhledná = 0)."""
     if Path(path).suffix.lower() == ".svg":

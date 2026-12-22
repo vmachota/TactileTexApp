@@ -16,7 +16,7 @@ class ClassStyle:
     invert: bool = False
 
 
-def build(labels, styles, px_per_mm):
+def build(labels, styles, px_per_mm, y_offset=0):
     """Výška = výška skupiny + textura (0..1) * výška textury."""
     heights = np.zeros(labels.shape, np.float32)
     for index, style in enumerate(styles):
@@ -25,6 +25,6 @@ def build(labels, styles, px_per_mm):
         if style.texture_path:
             width_px = max(1, round(style.pattern_size_mm * px_per_mm))
             tile = textures.load_tile(style.texture_path, width_px, style.invert)
-            values += textures.sample(tile, ys, xs, style.angle) * style.texture_height_mm
+            values += textures.sample(tile, ys + y_offset, xs, style.angle) * style.texture_height_mm
         heights[ys, xs] = values
     return heights
