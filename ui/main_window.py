@@ -9,11 +9,19 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QProgressDialog, QComboB
                                QHBoxLayout, QLabel, QMainWindow, QMessageBox,
                                QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
-from core import classify, depthmap, export_svg, image_io
+from core import classify, depthmap, export_svg, image_io, trace
 from core.svg_source import SvgSource
 from .class_table import ClassTable
 from .image_view import ImageView
 from .view3d import View3D
+
+
+def int_spin(low, high, value, suffix=""):
+    spin = QSpinBox()
+    spin.setRange(low, high)
+    spin.setValue(value)
+    spin.setSuffix(suffix)
+    return spin
 
 
 class MainWindow(QMainWindow):
@@ -23,6 +31,8 @@ class MainWindow(QMainWindow):
         self.resize(1200, 800)
         self.fit_depth = True
         self.svg = None
+        self.edge_mask = None
+        self.kind = None
         self.rgba = self.labels = self.colors = self.heights = None
         self.path = ""
         self.version = 0          # zvýší se při každé změně nastavení
@@ -39,6 +49,24 @@ class MainWindow(QMainWindow):
         self.size.setValue(150)
         self.size.setSuffix(" mm")
         self.size_info = QLabel()
+        self.method = QComboBox()
+        self.method.addItems(["Barevné skupiny (k-means)", "Tvary podle pixelů"])
+        self.edge_threshold = int_spin(1, 100, 15, " ΔE")
+        self.tolerance = int_spin(1, 100, 15, " ΔE")
+        self.min_area = int_spin(0, 10000, 4, " px")
+        self.max_groups = int_spin(2, 64, 12)
+        self.smooth = int_spin(0, 5, 0)
+        self.show_edges = QCheckBox("Zobrazit hrany")
+        self.trace_row = QWidget()
+        trace_layout = QHBoxLayout(self.trace_row)
+        trace_layout.setContentsMargins(0, 0, 0, 0)
+        for label, widget in (("Práh hran", self.edge_threshold), ("Tolerance barev", self.tolerance),
+                              ("Min. plocha", self.min_area), ("Max. skupin", self.max_groups),
+                              ("Vyhlazení", self.smooth)):
+            trace_layout.addWidget(QLabel(label))
+            trace_layout.addWidget(widget)
+        trace_layout.addWidget(self.show_edges)
+        trace_layout.addStretch()
         self.count_label = QLabel("Počet skupin")
         self.dpi = QSpinBox()
         self.dpi.setRange(50, 2400)
@@ -54,7 +82,8 @@ class MainWindow(QMainWindow):
 
         top = QHBoxLayout()
         for widget in (self.open_button, self.side, self.size, self.size_info,
-                       self.dpi_info, self.dpi, self.count_label, self.count, self.classify_button):
+                       self.dpi_info, self.dpi, self.method, self.count_label, self.count,
+                       self.classify_button):
             top.addWidget(widget)
         top.addStretch()
 
@@ -92,6 +121,7 @@ class MainWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addLayout(top)
+        layout.addWidget(self.trace_row)
         layout.addWidget(vertical, 1)
         layout.addLayout(bottom)
         self.setCentralWidget(central)
@@ -120,6 +150,10 @@ class MainWindow(QMainWindow):
         self.poll.timeout.connect(self.check_build)
         self.auto.toggled.connect(self.schedule)
         self.dpi.valueChanged.connect(self.update_info)
+        self.method.currentIndexChanged.connect(self.update_controls)
+        self.show_edges.toggled.connect(self.refresh_edges)
+        self.edge_threshold.valueChanged.connect(self.refresh_edges)
+        self.smooth.valueChanged.connect(self.refresh_edges)
         self.set_mode(None)
         self.update_buttons()
 
@@ -177,11 +211,30 @@ class MainWindow(QMainWindow):
         return self.size.value() if self.side.currentIndex() == 0 else self.size.value() * w / h
 
     def set_mode(self, kind):
-        """Ovládací prvky podle typu souboru: None, "raster" nebo "svg"."""
-        for widget in (self.count_label, self.count, self.classify_button):
-            widget.setVisible(kind == "raster")
-        self.dpi.setVisible(kind == "svg")
-        self.dpi_info.setVisible(kind is not None)
+        """Typ souboru: None, "raster" nebo "svg"."""
+        self.kind = kind
+        self.update_controls()
+
+    def update_controls(self, *_):
+        raster, shapes = self.kind == "raster", self.method.currentIndex() == 1
+        for widget in (self.method, self.classify_button):
+            widget.setVisible(raster)
+        for widget in (self.count_label, self.count):
+            widget.setVisible(raster and not shapes)
+        self.trace_row.setVisible(raster and shapes)
+        self.dpi.setVisible(self.kind == "svg")
+        self.dpi_info.setVisible(self.kind is not None)
+        self.refresh_edges()
+
+    def refresh_edges(self, *_):
+        """Hranové pixely pro nastavení prahu (jen u metody Tvary podle pixelů)."""
+        self.edge_mask = None
+        if (self.show_edges.isChecked() and self.kind == "raster"
+                and self.method.currentIndex() == 1 and self.rgba is not None):
+            with self.busy():
+                self.edge_mask = trace.edges(self.rgba, self.edge_threshold.value(),
+                                             self.smooth.value())[1]
+        self.update_image()
 
     def update_info(self):
         if self.rgba is None:
@@ -223,6 +276,9 @@ class MainWindow(QMainWindow):
             if rows:  # vybraná skupina se zvýrazní
                 palette[rows[0].row()] = (255, 0, 255, 255)
             shown = palette[self.labels]
+        if self.edge_mask is not None and self.edge_mask.shape == shown.shape[:2]:
+            shown = shown.copy()
+            shown[self.edge_mask] = (255, 0, 0, 255)
         self.image_view.show_array(shown, fit)
 
     def open_image(self):
@@ -273,7 +329,12 @@ class MainWindow(QMainWindow):
         if not self.confirm_reset():
             return
         with self.busy():
-            self.labels, self.colors = classify.classify(self.rgba, self.count.value())
+            if self.method.currentIndex() == 0:
+                self.labels, self.colors = classify.classify(self.rgba, self.count.value())
+            else:
+                self.labels, self.colors = trace.classify_regions(
+                    self.rgba, self.edge_threshold.value(), self.tolerance.value(),
+                    self.min_area.value(), self.max_groups.value(), self.smooth.value())
             self.table.set_classes(self.colors)
             self.clear_depth()
             self.view_mode.setCurrentIndex(1)

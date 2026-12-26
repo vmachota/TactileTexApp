@@ -1,13 +1,13 @@
 # TODO
 
 ## Příští úprava
-- [ ] Textury roztáhnout na plný rozsah, aby výška textury odpovídala zadaným mm
-- [ ] Upozornění před klasifikací a otevřením obrázku, že se ztratí nastavení
-- [ ] Přepínač Originál / Skupiny nad levý náhled
-- [ ] Přepínač 2D / 3D nad pravý náhled
-- [ ] 3D náhled
-- [ ] Volitelné automatické generování depthmapy po změně (tlačítko zůstane)
-- [ ] „Velikost vzoru“ přejmenovat na „Šířka vzoru“
+- [x] Textury roztáhnout na plný rozsah, aby výška textury odpovídala zadaným mm
+- [x] Upozornění před klasifikací a otevřením obrázku, že se ztratí nastavení
+- [x] Přepínač Originál / Skupiny nad levý náhled
+- [x] Přepínač 2D / 3D nad pravý náhled
+- [x] 3D náhled
+- [x] Volitelné automatické generování depthmapy po změně (tlačítko zůstane)
+- [x] „Velikost vzoru“ přejmenovat na „Šířka vzoru“
 
 ## Repozitář
 - [ ] Přidat `.gitignore`, odstranit `__pycache__`
@@ -18,7 +18,7 @@
 - [ ] Ruční úpravy (spíše přepsání atributu), uložené odděleně od přepočtu
 
 ## Klasifikace rastrů
-- [ ] Pixely na rozhraní skupin řešit podle prostorového uspořádání
+- [ ] Pixely na rozhraní skupin řešit podle prostorového uspořádání (nová metoda Tvary podle pixelů, ověřit na vzorcích)
 - [ ] Čištění drobných plošek
 - [ ] Kapátko na vzorové barvy v 2D náhledu
 - [ ] Slučování a dělení skupin, oprava štětcem
@@ -43,6 +43,21 @@
 - [ ] Více mapových polí, popisky jako samostatná vrstva
 - [ ] Legenda: vyzkoušet sestavení v aplikaci i export z QGISu
 
+## Skupiny a styly (editace)
+- [ ] Sloučení, rozdělení a seskupování skupin pixelů nebo stylů
+- [ ] Řazení a přejmenování skupin v tabulce
+- [ ] SVG: využít skupiny `<g>`/vrstvy jako styly (podrobnosti později)
+
+## Tvary podle pixelů (další vylepšení)
+- [ ] Watershed jako volba „Sledovat hrany“, případně výběr z jistých sousedů
+- [ ] Ochrana tenkých linií (1–2 px)
+- [ ] Dvě úrovně: skupiny a jednotlivé uzavřené plochy (editace po plochách)
+
+## Náhledy
+- [ ] Levý náhled jako živý vektor (SVG) a detail v exportní kvalitě pro viditelný výřez
+- [ ] Zmenšování depthmapy podle nejvyšší hodnoty, aby tenké linie nezmizely
+- [ ] Export vektorové depthmapy / STL
+
 ## Na později (zatím neřešíme)
 - [ ] Braillovo písmo
 - [ ] Kontrola hmatové čitelnosti
@@ -50,3 +65,4 @@
 - [ ] Import z OpenStreetMap
 - [ ] Kalibrační tisk, ověření 16 bitů v eufyMake, vzorník textur
 - [ ] Export STL, případně Blender pro složité 3D funkce
+- [ ] Předělat jednotky při nastavení klasifikace na intuitivnější
