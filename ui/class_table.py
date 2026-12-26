@@ -1,38 +1,41 @@
-"""Strom stylů: skupiny a prvky; nenastavené hodnoty se dědí od nadřazené skupiny."""
-from pathlib import Path
+"""Strom skupin a prvků; hodnoty pocházejí z prvku, jeho stylu nebo nadřazené skupiny."""
+from collections import Counter
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QCheckBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QHeaderView,
-                               QMenu, QPushButton, QTreeWidget, QTreeWidgetItem, QWidget)
+from PySide6.QtWidgets import QComboBox, QHeaderView, QTreeWidget, QTreeWidgetItem
 
-COLUMNS = [("Název", None), ("Výška (mm)", "height_mm"), ("Textura", "texture_path"),
-           ("Výška textury (mm)", "texture_height_mm"), ("Šířka vzoru (mm)", "pattern_size_mm"),
-           ("Natočení (°)", "angle"), ("Invertovat", "invert")]
-SPINS = {"height_mm": (0, 5, 0.1), "texture_height_mm": (0, 5, 0.1),
-         "pattern_size_mm": (0.5, 200, 0.5), "angle": (-180, 180, 15)}
-GRAY = "color: gray;"  # zděděná hodnota
+from core.styles import KEYS
+
+from .cells import CHECKS, COLUMNS, SPINS, make_cell, show_value
+from .group_dialogs import NewStyleDialog
+
+DEFAULT_TIPS = {key: "Smazáním hodnoty se převezme od nadřazené skupiny" for key in SPINS}
 
 
 class ClassTable(QTreeWidget):
     changed = Signal()
 
-    def __init__(self):
+    def __init__(self, library):
         super().__init__()
-        self.setColumnCount(len(COLUMNS))
-        self.setHeaderLabels([name for name, _ in COLUMNS])
+        self.library = library
+        self.setColumnCount(2 + len(COLUMNS))
+        self.setHeaderLabels(["Název", "Styl"] + [name for name, _ in COLUMNS])
         self.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.header().setSectionResizeMode(QHeaderView.Stretch)
         self.header().setSectionResizeMode(0, QHeaderView.Interactive)
         self.setColumnWidth(0, 220)
-        self.tree, self.rows = None, []  # rows: (uzel, položka, widgety)
+        self.tree, self.rows, self._building = None, [], False  # rows: (uzel, položka, widgety, výběr stylu)
+        self.itemChanged.connect(self._renamed)
 
     def set_tree(self, tree, colors=()):
+        self._building = True
         self.clear()
         self.rows, self.tree = [], tree
         if tree is not None:
             self._add(tree.root, self, colors)
             self.refresh()
+        self._building = False
 
     def has_settings(self):
         return self.tree is not None and self.tree.has_settings()
@@ -43,93 +46,100 @@ class ClassTable(QTreeWidget):
     def selected_leaf_ids(self):
         ids = set()
         for item in self.selectedItems():
-            node = next(n for n, i, _ in self.rows if i is item)
-            ids.update(leaf.leaf_id for leaf in node.leaves())
+            node = next(n for n, i, *_ in self.rows if i is item)
+            ids.update(node.ids())
         return ids
+
+    def _renamed(self, item, column):
+        if not self._building and column == 0:
+            node = next(n for n, i, *_ in self.rows if i is item)
+            node.name = item.text(0)
 
     def _add(self, node, parent, colors):
         for child in reversed(node.children):  # nahoře horní vrstva, jako v Affinity
             item = QTreeWidgetItem(parent)
             item.setText(0, child.name)
-            if child.leaf_id is not None and child.leaf_id < len(colors):
-                color = QColor(*map(int, colors[child.leaf_id]))
+            item.setFlags(item.flags() | Qt.ItemIsEditable)  # název lze přejmenovat
+            color_id = child.fill_id if child.fill_id is not None else child.stroke_id
+            if color_id is not None and color_id < len(colors):
+                color = QColor(*map(int, colors[color_id]))
                 item.setBackground(0, color)
                 item.setForeground(0, QColor("black" if color.lightness() > 127 else "white"))
-            self.rows.append((child, item, self._widgets(child, item)))
+            combo = QComboBox()
+            combo.currentIndexChanged.connect(lambda i, n=child: self._assign(n, i))
+            self.setItemWidget(item, 1, combo)
+            widgets = {}
+            for column, (_, key) in enumerate(COLUMNS, start=2):
+                widget, holder = make_cell(self, key, lambda v, n=child, k=key: self._set(n, k, v),
+                                           lambda n=child, k=key: self._inherit(n, k))
+                widgets[key] = widget
+                self.setItemWidget(item, column, holder)
+            self.rows.append((child, item, widgets, combo))
             self._add(child, item, colors)
             item.setExpanded(True)
 
-    def _widgets(self, node, item):
-        widgets = {}
-        for column, (_, key) in enumerate(COLUMNS):
-            if key in SPINS:
-                low, high, step = SPINS[key]
-                widget = holder = QDoubleSpinBox()
-                widget.setRange(low, high)
-                widget.setSingleStep(step)
-                widget.setKeyboardTracking(False)
-                widget.valueChanged.connect(lambda v, n=node, k=key: self._set(n, k, v))
-            elif key == "invert":
-                widget = holder = QCheckBox()
-                widget.toggled.connect(lambda v, n=node: self._set(n, "invert", v))
-            elif key == "texture_path":
-                holder, widget, remove = QWidget(), QPushButton(), QPushButton("✕")
-                layout = QHBoxLayout(holder)
-                layout.setContentsMargins(0, 0, 0, 0)
-                layout.addWidget(widget)
-                layout.addWidget(remove)
-                remove.setFixedWidth(28)
-                remove.setToolTip("Bez textury")
-                widget.clicked.connect(lambda _=False, n=node: self._pick(n))
-                remove.clicked.connect(lambda _=False, n=node: self._set(n, "texture_path", ""))
-            else:
-                continue
-            widgets[key] = widget
-            self.setItemWidget(item, column, holder)
-        return widgets
-
-    def _pick(self, node):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Vyberte texturu", "", "Textury (*.png *.jpg *.jpeg *.svg)")
-        if path:
-            self._set(node, "texture_path", path)
-
     def _set(self, node, key, value):
-        node.own[key] = value
+        if node.style_ref:  # prvek se stylem: změna upraví styl, tedy všechny prvky, které ho používají
+            node.style_ref.values[key] = value
+        elif key in CHECKS and value == node.inherited(key):  # návrat na zděděnou hodnotu
+            node.own.pop(key, None)
+        else:
+            node.own[key] = value
         self.refresh()
         self.changed.emit()
 
-    def _inherit(self, node, keys):
-        for key in keys:
+    def _inherit(self, node, key):
+        """Smazání hodnoty: vlastní hodnota se zruší, u prvku se stylem se smaže jen textura."""
+        if node.style_ref:
+            if key == "texture_path":
+                node.style_ref.values[key] = ""
+        else:
             node.own.pop(key, None)
         self.refresh()
         self.changed.emit()
 
-    def refresh(self):
-        """Zobrazí efektivní hodnoty; zděděné jsou šedé."""
-        for node, _, widgets in self.rows:
-            for key, widget in widgets.items():
-                value, own = node.get(key)
-                widget.blockSignals(True)
-                if key == "texture_path":
-                    widget.setText(Path(value).name if value else "Vybrat…")
-                    widget.setToolTip(value)
-                elif key == "invert":
-                    widget.setChecked(value)
-                elif abs(widget.value() - value) > 1e-9:
-                    widget.setValue(value)
-                widget.blockSignals(False)
-                widget.setStyleSheet("" if own else GRAY)
+    def _new_style(self, node):
+        """Dialog pro nový styl; hodnoty se předvyplní podle prvku, název navrhne knihovna."""
+        dialog = NewStyleDialog(self, self.library.next_name(), {k: node.get(k)[0] for k in KEYS})
+        if dialog.exec():
+            node.style_ref = self.library.add(dialog.style_name(), dialog.values)
+            node.own.clear()
+            self.changed.emit()
+        self.refresh()
 
-    def contextMenuEvent(self, event):
-        item = self.itemAt(event.pos())
-        node = next((n for n, i, _ in self.rows if i is item), None)
-        if node is None or not node.own:
+    def _assign(self, node, index):
+        if index == len(self.library.styles) + 1:  # volba "Nový styl…"
+            QTimer.singleShot(0, lambda: self._new_style(node))
             return
-        menu = QMenu(self)
-        menu.addAction("Dědit vše od nadřazené skupiny",
-                       lambda _=False: self._inherit(node, list(node.own)))
-        for key in node.own:
-            label = next(name for name, k in COLUMNS if k == key)
-            menu.addAction(f"Dědit: {label}", lambda _=False, k=key: self._inherit(node, [k]))
-        menu.exec(event.globalPos())
+        node.style_ref = self.library.styles[index - 1] if index > 0 else None
+        if node.style_ref:
+            node.own.clear()  # hodnoty prvku se stylem určuje jen styl
+        self.refresh()
+        self.changed.emit()
+
+    @staticmethod
+    def _applies(node, key):
+        """Skupina nastavuje vše, prvek jen to, co má (výplň nebo obrys)."""
+        if node.children:
+            return True
+        return (node.stroke_id if key in ("stroke_height_mm", "stroke_texture") else node.fill_id) is not None
+
+    def refresh(self):
+        """Zobrazí efektivní hodnoty a seznam stylů."""
+        styles = self.library.styles
+        names = ["—"] + [style.name for style in styles] + ["＋ Nový styl…"]
+        usage = Counter(id(node.style_ref) for node, *_ in self.rows if node.style_ref)
+        for node, _, widgets, combo in self.rows:
+            combo.blockSignals(True)
+            if [combo.itemText(i) for i in range(combo.count())] != names:
+                combo.clear()
+                combo.addItems(names)
+            combo.setCurrentIndex(styles.index(node.style_ref) + 1 if node.style_ref in styles else 0)
+            combo.blockSignals(False)
+            for key, widget in widgets.items():
+                value, source = node.get(key)
+                show_value(key, widget, value, source, self._applies(node, key))
+                if key != "texture_path":
+                    widget.setToolTip(
+                        f"Změní styl „{node.style_ref.name}“ u všech, kdo ho používají "
+                        f"({usage[id(node.style_ref)]})" if source == "style" else DEFAULT_TIPS.get(key, ""))

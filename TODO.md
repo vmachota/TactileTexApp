@@ -16,6 +16,7 @@
 ## Projekty a ovládání
 - [ ] Ukládání a otevírání projektů (obrázek, textury, klasifikace, nastavení)
 - [ ] Ruční úpravy (spíše přepsání atributu), uložené odděleně od přepočtu
+- [ ] Popup s průběhem při načítání velkých souborů a při exportu
 
 ## Klasifikace rastrů
 - [ ] Pixely na rozhraní skupin řešit podle prostorového uspořádání (nová metoda Tvary podle pixelů, ověřit na vzorcích)
@@ -28,7 +29,11 @@
 - [ ] Textury s plynulou změnou výšky (vyzkoušet)
 
 ## Vektory a geodata
-- [ ] Import vektorů (SVG, PDF)
+- [x] Import SVG (první verze), PDF zatím ne
+- [ ] Klasifikace rastru uvnitř SVG (např. vložený obrázek) jako podstrom
+- [ ] Jednotky a dpi u SVG bez pevné velikosti (px při 300 dpi z Affinity)
+- [ ] CSS třídy, masky, vzory a filtry v SVG
+- [ ] Rychlost exportu SVG (SVG se načítá v každém pruhu a vykresluje dvakrát)
 - [ ] Import SHP, GeoPackage, GeoJSON se správnými souřadnicovými systémy
 - [ ] Styly podle barvy, vrstvy nebo atributu
 - [ ] Linie a body: šířka, profil, symbol, mezera kolem, vzor ve směru linie
@@ -46,7 +51,15 @@
 ## Skupiny a styly (editace)
 - [ ] Sloučení, rozdělení a seskupování skupin pixelů nebo stylů
 - [ ] Řazení a přejmenování skupin v tabulce
-- [ ] SVG: využít skupiny `<g>`/vrstvy jako styly (podrobnosti později)
+- [x] SVG: skupiny `<g>` a vrstvy jako strom stylů s děděním po vlastnostech
+- [ ] Výplň a obrys jako dvě sady nastavení na jednom řádku, obrys bez textury (ověřit)
+- [x] Pojmenované styly s živým propojením a správce stylů (úplné sady hodnot, bez ukládání)
+- [ ] Částečné styly (jen některé vlastnosti), odpojení stylu a „Uložit jako styl“
+- [x] Původ hodnoty v tabulce (vlastní normálně, ze stylu modře, zděděná šedě)
+- [ ] Ukládání knihovny stylů (JSON v uživatelské složce, přenosné cesty textur)
+- [ ] Ruční seskupení prvků a přejmenování, viditelnost (oko jako v Affinity)
+- [ ] Změna pořadí a přesun prvků do jiné skupiny (přetahování, strom se překreslí z modelu), nová skupina
+- [ ] Vrácení vlastní hodnoty na zděděnou (jiný způsob ovládání než kontextové menu)
 
 ## Tvary podle pixelů (další vylepšení)
 - [ ] Watershed jako volba „Sledovat hrany“, případně výběr z jistých sousedů
@@ -56,6 +69,7 @@
 ## Náhledy
 - [ ] Levý náhled jako živý vektor (SVG) a detail v exportní kvalitě pro viditelný výřez
 - [ ] Zmenšování depthmapy podle nejvyšší hodnoty, aby tenké linie nezmizely
+- [ ] Přepínač vektorový / pixelový náhled podle zvoleného rozlišení
 - [ ] Export vektorové depthmapy / STL
 
 ## Na později (zatím neřešíme)

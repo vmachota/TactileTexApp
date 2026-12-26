@@ -10,19 +10,13 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QProgressDialog, QComboB
                                QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
 from core import classify, depthmap, export_svg, image_io, trace
-from core.styles import StyleTree
+from core.styles import StyleLibrary, StyleTree
 from core.svg_source import SvgSource
 from .class_table import ClassTable
+from .group_dialogs import KMeansDialog, ShapesDialog
+from .style_manager import StyleManager
 from .image_view import ImageView
 from .view3d import View3D
-
-
-def int_spin(low, high, value, suffix=""):
-    spin = QSpinBox()
-    spin.setRange(low, high)
-    spin.setValue(value)
-    spin.setSuffix(suffix)
-    return spin
 
 
 class MainWindow(QMainWindow):
@@ -36,6 +30,7 @@ class MainWindow(QMainWindow):
         self.kind = None
         self.rgba = self.labels = self.colors = self.heights = None
         self.path = ""
+        self.library = StyleLibrary()
         self.version = 0          # zvýší se při každé změně nastavení
         self.job = None           # běžící výpočet: (verze, future)
         self.executor = ThreadPoolExecutor(max_workers=1)
@@ -50,41 +45,23 @@ class MainWindow(QMainWindow):
         self.size.setValue(150)
         self.size.setSuffix(" mm")
         self.size_info = QLabel()
-        self.method = QComboBox()
-        self.method.addItems(["Barevné skupiny (k-means)", "Tvary podle pixelů"])
-        self.edge_threshold = int_spin(1, 100, 15, " ΔE")
-        self.tolerance = int_spin(1, 100, 15, " ΔE")
-        self.min_area = int_spin(0, 10000, 4, " px")
-        self.max_groups = int_spin(2, 64, 12)
-        self.smooth = int_spin(0, 5, 0)
-        self.show_edges = QCheckBox("Zobrazit hrany")
-        self.trace_row = QWidget()
-        trace_layout = QHBoxLayout(self.trace_row)
-        trace_layout.setContentsMargins(0, 0, 0, 0)
-        for label, widget in (("Práh hran", self.edge_threshold), ("Tolerance barev", self.tolerance),
-                              ("Min. plocha", self.min_area), ("Max. skupin", self.max_groups),
-                              ("Vyhlazení", self.smooth)):
-            trace_layout.addWidget(QLabel(label))
-            trace_layout.addWidget(widget)
-        trace_layout.addWidget(self.show_edges)
-        trace_layout.addStretch()
-        self.count_label = QLabel("Počet skupin")
         self.dpi = QSpinBox()
         self.dpi.setRange(50, 2400)
         self.dpi.setValue(300)
         self.dpi.setSuffix(" dpi")
         self.dpi_info = QLabel()
-        self.count = QSpinBox()
-        self.count.setRange(1, 32)
-        self.count.setValue(4)
-        self.classify_button = QPushButton("Klasifikovat")
+        self.kmeans_button = QPushButton("Barevné skupiny…")
+        self.shapes_button = QPushButton("Tvary podle pixelů…")
+        self.elements_button = QPushButton("Podle prvků SVG")
+        self.appearance_button = QPushButton("Podle vzhledu SVG")
+        self.colors_button = QPushButton("Podle barev SVG")
         self.view_mode = QComboBox()
         self.view_mode.addItems(["Originál", "Skupiny"])
 
         top = QHBoxLayout()
         for widget in (self.open_button, self.side, self.size, self.size_info,
-                       self.dpi_info, self.dpi, self.method, self.count_label, self.count,
-                       self.classify_button):
+                       self.dpi_info, self.dpi, self.kmeans_button, self.shapes_button,
+                       self.elements_button, self.appearance_button, self.colors_button):
             top.addWidget(widget)
         top.addStretch()
 
@@ -103,10 +80,16 @@ class MainWindow(QMainWindow):
         previews.addWidget(self.panel(self.depth_stack, self.depth_mode, self.sync))
         previews.setSizes([600, 600])
 
-        self.table = ClassTable()
+        self.table = ClassTable(self.library)
+        self.styles_view = StyleManager(self.library)
+        self.bottom_stack = QStackedWidget()
+        self.bottom_stack.addWidget(self.table)
+        self.bottom_stack.addWidget(self.styles_view)
+        self.bottom_mode = QComboBox()
+        self.bottom_mode.addItems(["Skupiny", "Styly"])
         vertical = QSplitter(Qt.Vertical)
         vertical.addWidget(previews)
-        vertical.addWidget(self.table)
+        vertical.addWidget(self.panel(self.bottom_stack, self.bottom_mode))
         vertical.setSizes([520, 230])
 
         self.build_button = QPushButton("Vytvořit depthmapu")
@@ -122,13 +105,16 @@ class MainWindow(QMainWindow):
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addLayout(top)
-        layout.addWidget(self.trace_row)
         layout.addWidget(vertical, 1)
         layout.addLayout(bottom)
         self.setCentralWidget(central)
 
         self.open_button.clicked.connect(self.open_image)
-        self.classify_button.clicked.connect(self.run_classify)
+        self.kmeans_button.clicked.connect(self.groups_kmeans)
+        self.shapes_button.clicked.connect(self.groups_shapes)
+        self.elements_button.clicked.connect(self.groups_elements)
+        self.appearance_button.clicked.connect(self.groups_appearance)
+        self.colors_button.clicked.connect(self.groups_colors)
         self.build_button.clicked.connect(self.run_build)
         self.export_button.clicked.connect(self.run_export)
         self.side.currentIndexChanged.connect(self.size_changed)
@@ -136,6 +122,11 @@ class MainWindow(QMainWindow):
         self.view_mode.currentIndexChanged.connect(lambda: self.update_image())
         self.table.itemSelectionChanged.connect(self.update_image)
         self.table.changed.connect(self.invalidate)
+        self.bottom_mode.currentIndexChanged.connect(self.bottom_stack.setCurrentIndex)
+        self.bottom_mode.currentIndexChanged.connect(
+            lambda i: self.styles_view.rebuild() if i == 1 else None)  # nové styly z tabulky skupin
+        self.styles_view.changed.connect(self.styles_changed)
+        self.styles_view.removed.connect(self.style_removed)
         self.depth_mode.currentIndexChanged.connect(self.depth_stack.setCurrentIndex)
         self.depth_mode.currentIndexChanged.connect(lambda i: self.sync.setVisible(i == 0))
         self.deselect.clicked.connect(self.table.clearSelection)
@@ -151,10 +142,6 @@ class MainWindow(QMainWindow):
         self.poll.timeout.connect(self.check_build)
         self.auto.toggled.connect(self.schedule)
         self.dpi.valueChanged.connect(self.update_info)
-        self.method.currentIndexChanged.connect(self.update_controls)
-        self.show_edges.toggled.connect(self.refresh_edges)
-        self.edge_threshold.valueChanged.connect(self.refresh_edges)
-        self.smooth.valueChanged.connect(self.refresh_edges)
         self.set_mode(None)
         self.update_buttons()
 
@@ -214,28 +201,9 @@ class MainWindow(QMainWindow):
     def set_mode(self, kind):
         """Typ souboru: None, "raster" nebo "svg"."""
         self.kind = kind
-        self.update_controls()
-
-    def update_controls(self, *_):
-        raster, shapes = self.kind == "raster", self.method.currentIndex() == 1
-        for widget in (self.method, self.classify_button):
-            widget.setVisible(raster)
-        for widget in (self.count_label, self.count):
-            widget.setVisible(raster and not shapes)
-        self.trace_row.setVisible(raster and shapes)
-        self.dpi.setVisible(self.kind == "svg")
-        self.dpi_info.setVisible(self.kind is not None)
-        self.refresh_edges()
-
-    def refresh_edges(self, *_):
-        """Hranové pixely pro nastavení prahu (jen u metody Tvary podle pixelů)."""
-        self.edge_mask = None
-        if (self.show_edges.isChecked() and self.kind == "raster"
-                and self.method.currentIndex() == 1 and self.rgba is not None):
-            with self.busy():
-                self.edge_mask = trace.edges(self.rgba, self.edge_threshold.value(),
-                                             self.smooth.value())[1]
-        self.update_image()
+        self.dpi.setVisible(kind == "svg")
+        self.dpi_info.setVisible(kind is not None)
+        self.update_buttons()
 
     def update_info(self):
         if self.rgba is None:
@@ -263,7 +231,11 @@ class MainWindow(QMainWindow):
         self.schedule()
 
     def update_buttons(self):
-        self.classify_button.setEnabled(self.rgba is not None)
+        self.kmeans_button.setEnabled(self.kind == "raster")
+        self.shapes_button.setEnabled(self.kind == "raster")
+        self.elements_button.setEnabled(self.kind == "svg")
+        self.appearance_button.setEnabled(self.kind == "svg")
+        self.colors_button.setEnabled(self.kind == "svg")
         self.build_button.setEnabled(self.labels is not None)
         self.export_button.setEnabled(self.heights is not None)
 
@@ -314,32 +286,78 @@ class MainWindow(QMainWindow):
 
     def load_svg(self, path):
         svg = SvgSource(path)
-        rgba, labels = svg.preview(1600)
-        self.rgba, self.svg, self.path = rgba, svg, path
+        self.rgba, self.svg, self.path = svg.preview(1600), svg, path
         self.reset_source("svg")
-        self.labels, self.colors = labels, svg.colors
-        self.table.set_tree(svg.tree, self.colors)
         self.side.setCurrentIndex(0)
         self.size.setValue(svg.width_mm)
-        self.view_mode.setCurrentIndex(1)
         self.update_image(fit=True)
         self.size_changed()
 
-    def run_classify(self):
+    def apply_groups(self, labels, colors, tree):
+        self.labels, self.colors = labels, colors
+        self.table.set_tree(tree, colors)
+        self.clear_depth()
+        self.view_mode.setCurrentIndex(1)
+        self.update_image()
+        self.invalidate()
+
+    def groups_kmeans(self):
+        dialog = KMeansDialog(self)
+        if dialog.exec() and self.confirm_reset():
+            with self.busy():
+                labels, colors = classify.classify(self.rgba, dialog.count())
+                self.apply_groups(labels, colors, StyleTree.flat(len(colors)))
+
+    def groups_shapes(self):
+        dialog = ShapesDialog(self, self.preview_edges)
+        accepted = dialog.exec()
+        self.edge_mask = None  # po zavření dialogu zmizí náhled hran
+        self.update_image()
+        if accepted and self.confirm_reset():
+            with self.busy():
+                labels, colors = trace.classify_regions(self.rgba, **dialog.params())
+                self.apply_groups(labels, colors, StyleTree.flat(len(colors)))
+
+    def preview_edges(self, threshold, smooth, show):
+        """Hranové pixely v náhledu při nastavování prahu."""
+        self.edge_mask = None
+        if show:
+            with self.busy():
+                self.edge_mask = trace.edges(self.rgba, threshold, smooth)[1]
+        self.update_image()
+
+    def groups_colors(self):
         if not self.confirm_reset():
             return
         with self.busy():
-            if self.method.currentIndex() == 0:
-                self.labels, self.colors = classify.classify(self.rgba, self.count.value())
-            else:
-                self.labels, self.colors = trace.classify_regions(
-                    self.rgba, self.edge_threshold.value(), self.tolerance.value(),
-                    self.min_area.value(), self.max_groups.value(), self.smooth.value())
-            self.table.set_tree(StyleTree.flat(len(self.colors)), self.colors)
-            self.clear_depth()
-            self.view_mode.setCurrentIndex(1)
-            self.update_image()
-            self.invalidate()
+            labels, colors = self.svg.groups_colors(self.rgba)
+            self.apply_groups(labels, colors, StyleTree.flat(len(colors)))
+
+    def styles_changed(self):
+        """Změna ve správci stylů se projeví ve skupinách i v depthmapě."""
+        self.table.refresh()
+        self.invalidate()
+
+    def style_removed(self, style):
+        if self.table.tree:
+            for node in self.table.tree.root.walk():
+                if node.style_ref is style:
+                    node.style_ref = None
+        self.styles_changed()
+
+    def groups_svg(self, method):
+        if not self.confirm_reset():
+            return
+        with self.busy():
+            labels, colors = method(self.rgba)
+            self.svg.tree.reset_values()  # strom může pocházet z dřívějšího použití
+            self.apply_groups(labels, colors, self.svg.tree)
+
+    def groups_elements(self):
+        self.groups_svg(self.svg.groups_elements)
+
+    def groups_appearance(self):
+        self.groups_svg(self.svg.groups_appearance)
 
     def run_build(self):
         """Spustí výpočet na pozadí, okno zůstane ovladatelné."""

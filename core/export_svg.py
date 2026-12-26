@@ -29,8 +29,8 @@ def export(svg, styles, width_mm, dpi, base, progress):
                     state["cancel"] = True
                     return
                 y1 = min(H, y0 + rows)
-                rgba = svg.render(W, H, y0, y1)
-                strip = depthmap.build(svg.render_labels(W, H, y0, y1), styles, px_per_mm, y_offset=y0)
+                rgba, labels = svg.strip(W, H, y0, y1)
+                strip = depthmap.build(labels, styles, px_per_mm, y_offset=y0)
                 heights[y0:y1] = strip
                 state["max"] = max(state["max"], float(strip.max()))
                 yield from rgba.reshape(y1 - y0, -1)
