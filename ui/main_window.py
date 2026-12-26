@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QProgressDialog, QComboB
                                QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
 from core import classify, depthmap, export_svg, image_io, trace
+from core.styles import StyleTree
 from core.svg_source import SvgSource
 from .class_table import ClassTable
 from .image_view import ImageView
@@ -272,9 +273,8 @@ class MainWindow(QMainWindow):
         shown = self.rgba
         if self.view_mode.currentIndex() == 1 and self.labels is not None:
             palette = np.array([[*c, 255] for c in self.colors] + [[0, 0, 0, 0]], np.uint8)
-            rows = self.table.selectionModel().selectedRows()
-            if rows:  # vybraná skupina se zvýrazní
-                palette[rows[0].row()] = (255, 0, 255, 255)
+            for leaf_id in self.table.selected_leaf_ids():  # vybrané prvky se zvýrazní
+                palette[leaf_id] = (255, 0, 255, 255)
             shown = palette[self.labels]
         if self.edge_mask is not None and self.edge_mask.shape == shown.shape[:2]:
             shown = shown.copy()
@@ -297,7 +297,7 @@ class MainWindow(QMainWindow):
 
     def reset_source(self, kind):
         self.labels = self.colors = None
-        self.table.set_classes([])
+        self.table.set_tree(None)
         self.clear_depth()
         self.view_mode.setCurrentIndex(0)
         self.set_mode(kind)
@@ -317,8 +317,8 @@ class MainWindow(QMainWindow):
         rgba, labels = svg.preview(1600)
         self.rgba, self.svg, self.path = rgba, svg, path
         self.reset_source("svg")
-        self.labels, self.colors = labels, svg.palette
-        self.table.set_classes(self.colors)
+        self.labels, self.colors = labels, svg.colors
+        self.table.set_tree(svg.tree, self.colors)
         self.side.setCurrentIndex(0)
         self.size.setValue(svg.width_mm)
         self.view_mode.setCurrentIndex(1)
@@ -335,7 +335,7 @@ class MainWindow(QMainWindow):
                 self.labels, self.colors = trace.classify_regions(
                     self.rgba, self.edge_threshold.value(), self.tolerance.value(),
                     self.min_area.value(), self.max_groups.value(), self.smooth.value())
-            self.table.set_classes(self.colors)
+            self.table.set_tree(StyleTree.flat(len(self.colors)), self.colors)
             self.clear_depth()
             self.view_mode.setCurrentIndex(1)
             self.update_image()
@@ -348,7 +348,7 @@ class MainWindow(QMainWindow):
         self.delay.stop()
         px_per_mm = self.rgba.shape[1] / self.width_mm()
         future = self.executor.submit(depthmap.build, self.labels,
-                                      deepcopy(self.table.styles), px_per_mm)
+                                      self.table.styles(), px_per_mm)
         self.job = (self.version, future)
         self.result.setText("Počítám…")
         self.poll.start()
@@ -411,6 +411,6 @@ class MainWindow(QMainWindow):
             return not dialog.wasCanceled()
 
         try:
-            return export_svg.export(self.svg, deepcopy(self.table.styles), width, dpi, name, progress)
+            return export_svg.export(self.svg, self.table.styles(), width, dpi, name, progress)
         finally:
             dialog.close()
