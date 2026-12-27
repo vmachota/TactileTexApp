@@ -1,6 +1,8 @@
 """Dialogy s parametry způsobů tvorby skupin."""
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit,
-                               QSpinBox)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
+                               QLabel, QLineEdit, QSpinBox)
+
+from core.raster_source import WORK_CAP
 
 from .cells import COLUMNS, make_cell, show_value
 
@@ -98,3 +100,91 @@ class NewStyleDialog(_Dialog):
 
     def style_name(self):
         return self.name_edit.text().strip()
+
+
+class SvgImportDialog(_Dialog):
+    """Velikost a rozlišení, ve kterém se SVG převede na rastr."""
+    last_dpi = 300
+
+    def __init__(self, parent, width_mm, height_mm):
+        super().__init__(parent, "Import SVG")
+        self.ratio = height_mm / width_mm
+        self.width_spin = QDoubleSpinBox()
+        self.width_spin.setRange(1, 2000)
+        self.width_spin.setDecimals(1)
+        self.width_spin.setSuffix(" mm")
+        self.width_spin.setValue(min(width_mm, 2000))
+        self.dpi_spin = int_spin(25, 2400, SvgImportDialog.last_dpi, " dpi")
+        self.info = QLabel()
+        self.form.addRow("Šířka", self.width_spin)
+        self.form.addRow("Rozlišení", self.dpi_spin)
+        self.form.addRow(self.info)
+        self.add_buttons()
+        self.width_spin.valueChanged.connect(self.update_info)
+        self.dpi_spin.valueChanged.connect(self.update_info)
+        self.update_info()
+
+    def pixels(self):
+        width = max(1, round(self.width_spin.value() / 25.4 * self.dpi_spin.value()))
+        return width, max(1, round(width * self.ratio))
+
+    def update_info(self):
+        w, h = self.pixels()
+        text = (f"Výška {self.width_spin.value() * self.ratio:.1f} mm, výstup {w} × {h} px "
+                f"({w * h / 1e6:.1f} Mpx)\n")
+        if w * h > WORK_CAP:
+            text += (f"Práce a náhledy poběží v nižším rozlišení ({WORK_CAP / 1e6:.0f} Mpx), "
+                     "export se vykreslí z vektoru po pruzích.")
+        else:
+            text += f"Odhad paměti: asi {w * h * 12 / 1e6:.0f} MB."
+        self.info.setText(text + "\nPo importu už velikost ani rozlišení nejde změnit.")
+
+    def values(self):
+        SvgImportDialog.last_dpi = self.dpi_spin.value()
+        return self.width_spin.value(), self.dpi_spin.value()
+
+
+class RasterImportDialog(_Dialog):
+    """Fyzická velikost rastru. Počet pixelů je dán souborem, mění se jen vztah mm a dpi."""
+
+    def __init__(self, parent, width_px, height_px, dpi):
+        super().__init__(parent, "Import rastru")
+        self.width_px, self.height_px = width_px, height_px
+        self.width_spin, self.dpi_spin = QDoubleSpinBox(), QDoubleSpinBox()
+        self.width_spin.setRange(1, 2000)
+        self.width_spin.setDecimals(1)
+        self.width_spin.setSuffix(" mm")
+        self.dpi_spin.setRange(1, 5000)
+        self.dpi_spin.setDecimals(1)
+        self.dpi_spin.setSuffix(" dpi")
+        self.info = QLabel()
+        self.form.addRow("Šířka", self.width_spin)
+        self.form.addRow("Rozlišení", self.dpi_spin)
+        self.form.addRow(self.info)
+        self.add_buttons()
+        self.width_spin.valueChanged.connect(self.from_width)
+        self.dpi_spin.valueChanged.connect(self.from_dpi)
+        self.dpi_spin.setValue(dpi)
+
+    def _set(self, spin, value):
+        spin.blockSignals(True)
+        spin.setValue(value)
+        spin.blockSignals(False)
+
+    def from_dpi(self, dpi):
+        self._set(self.width_spin, self.width_px / dpi * 25.4)
+        self._set(self.dpi_spin, self.width_px / self.width_spin.value() * 25.4)  # po případném ořezu rozsahu
+        self.update_info()
+
+    def from_width(self, width):
+        self._set(self.dpi_spin, self.width_px / width * 25.4)
+        self.update_info()
+
+    def update_info(self):
+        height = self.width_spin.value() * self.height_px / self.width_px
+        self.info.setText(f"Obraz {self.width_px} × {self.height_px} px "
+                          f"({self.width_px * self.height_px / 1e6:.1f} Mpx), výška {height:.1f} mm\n"
+                          "Po importu už velikost ani rozlišení nejde změnit.")
+
+    def width_mm(self):
+        return self.width_spin.value()

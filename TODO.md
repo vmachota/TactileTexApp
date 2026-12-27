@@ -16,11 +16,11 @@
 ## Projekty a ovládání
 - [ ] Ukládání a otevírání projektů (obrázek, textury, klasifikace, nastavení)
 - [ ] Ruční úpravy (spíše přepsání atributu), uložené odděleně od přepočtu
-- [x] Popup s průběhem při načítání velkých souborů a při exportu
+- [ ] Popup s průběhem při načítání velkých souborů a při exportu (u SVG hotový, zrušení importu zatím nejde)
 - [ ] Úpravy rozhraní: přesunout nastavení kvality a další prvky mimo horní lištu (někdy se na UI podíváme)
 
 ## Klasifikace rastrů
-- [x] Pixely na rozhraní skupin řešit podle prostorového uspořádání (nová metoda Tvary podle pixelů, ověřit na vzorcích)
+- [ ] Pixely na rozhraní skupin řešit podle prostorového uspořádání (nová metoda Tvary podle pixelů, ověřit na vzorcích)
 - [ ] Čištění drobných plošek
 - [ ] Kapátko na vzorové barvy v 2D náhledu
 - [ ] Slučování a dělení skupin, oprava štětcem
@@ -41,18 +41,31 @@
 - [ ] Pořadí a skládání vrstev (nahradit, přičíst, vyšší vyhrává)
 - [ ] Přemapování skutečných výšek (atributy, DEM) na výšky tisku
 
+## Plugin do QGISu
+- [ ] Export balíčku: geometrie, atributy, stálá ID, symbologie, SVG symboly
+- [ ] Volitelná výška, textura a její měřítko z atributů
+- [ ] Priorita hodnot: ruční přepis, nastavení třídy, QGIS, výchozí
+- [ ] Kompozice (název, tiráž, měřítko, směrovka) jako SVG s polohou, texty i jako řetězce
+- [ ] Více mapových polí, popisky jako samostatná vrstva
+- [ ] Legenda: vyzkoušet sestavení v aplikaci i export z QGISu
+
 ## Skupiny a styly (editace)
 - [ ] Sloučení, rozdělení a seskupování skupin pixelů nebo stylů
 - [ ] Řazení a přejmenování skupin v tabulce
 - [x] SVG: skupiny `<g>` a vrstvy jako strom stylů s děděním po vlastnostech
-- [x] Výplň a obrys jako dvě sady nastavení na jednom řádku, obrys bez textury (ověřit)
+- [ ] Výplň a obrys jako dvě sady nastavení na jednom řádku, obrys bez textury (ověřit)
 - [x] Pojmenované styly s živým propojením a správce stylů (úplné sady hodnot, bez ukládání)
+- [ ] Částečné styly (jen některé vlastnosti), odpojení stylu a „Uložit jako styl“
 - [x] Původ hodnoty v tabulce (vlastní normálně, ze stylu modře, zděděná šedě)
 - [ ] Ukládání knihovny stylů (JSON v uživatelské složce, přenosné cesty textur)
 - [ ] Ruční seskupení prvků a přejmenování, viditelnost (oko jako v Affinity)
 - [ ] Změna pořadí a přesun prvků do jiné skupiny (přetahování, strom se překreslí z modelu), nová skupina
 - [ ] Vrácení vlastní hodnoty na zděděnou (jiný způsob ovládání než kontextové menu)
 
+## Tvary podle pixelů (další vylepšení)
+- [ ] Watershed jako volba „Sledovat hrany“, případně výběr z jistých sousedů
+- [ ] Ochrana tenkých linií (1–2 px)
+- [ ] Dvě úrovně: skupiny a jednotlivé uzavřené plochy (editace po plochách)
 
 ## Náhledy
 - [ ] Levý náhled jako živý vektor (SVG) a detail v exportní kvalitě pro viditelný výřez
@@ -63,5 +76,10 @@
 - [ ] Export vektorové depthmapy / STL
 
 ## Na později (zatím neřešíme)
+- [ ] Braillovo písmo
+- [ ] Kontrola hmatové čitelnosti
+- [ ] Dělení velkého tisku na dlaždice
+- [ ] Import z OpenStreetMap
+- [ ] Kalibrační tisk, ověření 16 bitů v eufyMake, vzorník textur
 - [ ] Export STL, případně Blender pro složité 3D funkce
 - [ ] Předělat jednotky při nastavení klasifikace na intuitivnější

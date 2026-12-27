@@ -108,11 +108,11 @@ class SvgSource:
         identifikační barvu; při prvním použití způsobu skupin je vytvoří."""
         if mode not in self._built:
             root = ET.fromstring(self.text)
-            self.tree, self.flat, self._shared = StyleTree(), mode == "appearance", {}
+            self.tree, self.flat, self._shared, self._order = StyleTree(), mode == "appearance", {}, []
             self._walk(root, self.tree.root, _paint(root, {"fill": "black", "stroke": "none",
                                                            "stroke-width": "1"}))
-            self._built[mode] = (self.tree, ET.tostring(root, encoding="unicode"))
-        self.tree, self.id_text = self._built[mode]
+            self._built[mode] = (self.tree, ET.tostring(root, encoding="unicode"), self._order)
+        self.tree, self.id_text, self._order = self._built[mode]
 
     def _leaf(self, name, parent, paint, fill, stroke, unique):
         """Uzel stromu pro prvek; při třídění podle vzhledu sdílejí uzel všechny prvky se stejným vzhledem."""
@@ -158,6 +158,7 @@ class SvgSource:
             if not (fill or stroke):
                 continue
             node = self._leaf(base, parent, paint, fill, stroke, id(child) if tag in ("use", "image") else None)
+            self._order.append((node.fill_id, node.stroke_id))  # pořadí kreslených prvků
             _clean(child, {"fill": _hex(node.fill_id), "stroke": _hex(node.stroke_id),
                            "fill-opacity": "1", "stroke-opacity": "1"})
 
@@ -189,41 +190,42 @@ class SvgSource:
         labels[(rgba[..., 3] < 128) | (labels >= len(self.tree.leaves))] = -1
         return labels
 
-    def region(self, width, height, x0, y0, x1, y1, labels=False):
-        """Obdélník [x0:x1, y0:y1] obrazu o rozměrech width × height. Vrací (rgba, skupiny nebo None)."""
-        rgba = self._draw(self.text, width, height, y0, y1, x0, x1)
-        if not labels:
-            return rgba, None
-        if self.mode == "colors":
-            return rgba, self._by_palette(rgba)
-        return rgba, self.render_labels(width, height, y0, y1, x0, x1)
-
-    def groups_elements(self, rgba):
-        """Skupiny podle prvků SVG."""
-        self.mode = "elements"
+    def rasters(self, width, height):
+        """Barevný rastr a rastr prvků (číslo listu stromu 'elements', -1 = nic) v pracovním rozlišení."""
         self._use("elements")
-        return self._grid(rgba)
+        return self._draw(self.text, width, height, 0, height), self.render_labels(width, height, 0, height)
 
-    def groups_appearance(self, rgba):
-        """Skupiny podle totožného vzhledu (výplň, obrys a jeho šířka), bez ohledu na strukturu."""
-        self.mode = "appearance"
+    def appearance_map(self):
+        """Pro každý list stromu 'elements' číslo skupiny se stejným vzhledem."""
+        self._use("elements")
         self._use("appearance")
-        return self._grid(rgba)
+        elements, appearance = self._built["elements"], self._built["appearance"]
+        mapping = np.full(len(elements[0].leaves), -1, np.int32)
+        for (e_fill, e_stroke), (a_fill, a_stroke) in zip(elements[2], appearance[2]):
+            if e_fill is not None:
+                mapping[e_fill] = a_fill
+            if e_stroke is not None:
+                mapping[e_stroke] = a_stroke
+        return mapping
 
-    def _grid(self, rgba):
-        """Mřížka skupin pro náhled rgba a typická barva každé skupiny pixelů."""
-        h, w = rgba.shape[:2]
-        labels = self.render_labels(w, h, 0, h)
-        colors = []
-        for i in range(len(self.tree.leaves)):
-            mask = labels == i
-            colors.append(rgba[..., :3][mask].mean(axis=0).astype(np.uint8) if mask.any()
-                          else np.array([128, 128, 128], np.uint8))
-        return labels, colors
+    def group_labels(self, mode, rgba, ids):
+        """Skupiny pro zvolený způsob ("elements", "appearance", "colors") z hotových rastrů,
+        bez dalšího vykreslování. Vrací (skupiny, typická barva každé skupiny)."""
+        self.mode = mode
+        if mode == "colors":
+            labels = self._palette_groups(rgba)
+        elif mode == "appearance":
+            mapping = self.appearance_map()
+            labels = np.where(ids >= 0, mapping[ids.clip(0)], -1).astype(np.int32)
+            self._use("appearance")
+        else:
+            self._use("elements")
+            labels = ids
+        count = len(self.palette) if mode == "colors" else len(self.tree.leaves)
+        return labels, self._mean_colors(labels, rgba, count)
 
-    def groups_colors(self, rgba):
+    def _palette_groups(self, rgba):
         """Skupiny podle barev zapsaných v SVG (výplň a obrys); ostatní barvy se přiřadí nejbližší."""
-        self.mode = "colors"
         found = []
         for value in COLOR.findall(self.text):
             try:
@@ -240,7 +242,16 @@ class SvgSource:
         remap = np.empty(len(order), np.int32)
         remap[order] = np.arange(len(order))
         self.palette = self.palette[order]
-        return np.where(labels >= 0, remap[labels.clip(0)], -1), list(self.palette)
+        return np.where(labels >= 0, remap[labels.clip(0)], -1).astype(np.int32)
+
+    @staticmethod
+    def _mean_colors(labels, rgba, count):
+        valid = labels >= 0
+        index = labels[valid]
+        counts = np.bincount(index, minlength=count)
+        sums = [np.bincount(index, weights=rgba[..., c][valid], minlength=count) for c in range(3)]
+        return [(np.array([s[i] / counts[i] for s in sums]) if counts[i] else np.full(3, 128.0)).astype(np.uint8)
+                for i in range(count)]
 
     def _by_palette(self, rgba):
         """Skupina pixelu = přesná shoda barvy, jinak nejbližší barva (mezibarvy)."""
