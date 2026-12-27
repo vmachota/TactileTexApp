@@ -161,14 +161,16 @@ class SvgSource:
             _clean(child, {"fill": _hex(node.fill_id), "stroke": _hex(node.stroke_id),
                            "fill-opacity": "1", "stroke-opacity": "1"})
 
-    def _draw(self, text, width, total_height, y0, y1):
-        """Řádky y0..y1 obrázku width × total_height, bez vyhlazení hran."""
+    def _draw(self, text, width, total_height, y0, y1, x0=0, x1=None):
+        """Obdélník [x0:x1, y0:y1] obrázku width × total_height, bez vyhlazení hran."""
+        x1 = width if x1 is None else x1
         root = ROOT.search(text)
         vx, vy, vw, vh = self.viewbox
-        region = f"{vx} {vy + vh * y0 / total_height} {vw} {vh * (y1 - y0) / total_height}"
+        region = (f"{vx + vw * x0 / width} {vy + vh * y0 / total_height} "
+                  f"{vw * (x1 - x0) / width} {vh * (y1 - y0) / total_height}")
         tag = re.sub(r"""\s(?:width|height|viewBox|preserveAspectRatio)\s*=\s*(?:"[^"]*"|'[^']*')""",
                      "", root.group())
-        tag = (tag[:-1].rstrip("/") + f' width="{width}" height="{y1 - y0}" '
+        tag = (tag[:-1].rstrip("/") + f' width="{x1 - x0}" height="{y1 - y0}" '
                f'viewBox="{region}" preserveAspectRatio="none">')
         svg = text[:root.start()] + tag + text[root.end():]
         png = resvg_py.svg_to_bytes(svg_string=svg, shape_rendering="crisp_edges",
@@ -179,19 +181,22 @@ class SvgSource:
         """Původní barvy (barevný výstup)."""
         return self._draw(self.text, width, total_height, y0, y1)
 
-    def render_labels(self, width, total_height, y0, y1):
+    def render_labels(self, width, total_height, y0, y1, x0=0, x1=None):
         """Číslo listu stromu stylů v každém pixelu, -1 = žádný prvek."""
-        rgba = self._draw(self.id_text, width, total_height, y0, y1)
+        rgba = self._draw(self.id_text, width, total_height, y0, y1, x0, x1)
         packed = _pack(rgba)
         labels = packed.astype(np.int32) - 1
         labels[(rgba[..., 3] < 128) | (labels >= len(self.tree.leaves))] = -1
         return labels
 
-    def preview(self, max_px):
-        """Náhled v původních barvách v omezeném rozlišení."""
-        scale = max_px / max(self.width_mm, self.height_mm)
-        w, h = max(1, round(self.width_mm * scale)), max(1, round(self.height_mm * scale))
-        return self.render(w, h, 0, h)
+    def region(self, width, height, x0, y0, x1, y1, labels=False):
+        """Obdélník [x0:x1, y0:y1] obrazu o rozměrech width × height. Vrací (rgba, skupiny nebo None)."""
+        rgba = self._draw(self.text, width, height, y0, y1, x0, x1)
+        if not labels:
+            return rgba, None
+        if self.mode == "colors":
+            return rgba, self._by_palette(rgba)
+        return rgba, self.render_labels(width, height, y0, y1, x0, x1)
 
     def groups_elements(self, rgba):
         """Skupiny podle prvků SVG."""

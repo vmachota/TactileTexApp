@@ -1,11 +1,12 @@
-"""Náhled s přibližováním (kolečko) a posunem (tažení)."""
+"""Náhled s přibližováním (kolečko) a posunem (tažení).
+Souřadnice scény jsou pixely výstupu; přehledový obraz je roztažený na celou plochu
+a nad ním může ležet detail viditelné oblasti."""
 import numpy as np
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QImage, QPainter, QPixmap
+from PySide6.QtGui import QImage, QPainter, QPixmap, QTransform
 from PySide6.QtWidgets import QGraphicsScene, QGraphicsView
 
-
-MARGIN = 0.05  # okraj jako podíl delší strany obrázku
+MARGIN = 0.5  # okraj jako podíl delší strany obrázku
 
 
 class ImageView(QGraphicsView):
@@ -18,25 +19,59 @@ class ImageView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.setRenderHint(QPainter.SmoothPixmapTransform)
         self._syncing = False
+        self._image_rect = None
+        self._detail = None
 
-    def show_array(self, array, fit=False):
-        self.scene().clear()
-        if array is None:
-            return
+    @staticmethod
+    def _pixmap(array):
         array = np.ascontiguousarray(array)
         h, w = array.shape[:2]
         fmt = QImage.Format_Grayscale8 if array.ndim == 2 else QImage.Format_RGBA8888
-        image = QImage(array.data, w, h, array.strides[0], fmt).copy()
-        self.scene().addPixmap(QPixmap.fromImage(image))
-        image_rect = QRectF(0, 0, w, h)
-        margin = max(w, h) * MARGIN  # volný prostor kolem obrázku při posunu
-        self.scene().setSceneRect(image_rect.adjusted(-margin, -margin, margin, margin))
+        return QPixmap.fromImage(QImage(array.data, w, h, array.strides[0], fmt).copy())
+
+    def show_array(self, array, size=None, fit=False):
+        """Přehledový obraz, roztažený na rozměr size = (šířka, výška) v pixelech výstupu."""
+        self.scene().clear()
+        self._detail = None
+        if array is None:
+            self._image_rect = None
+            return
+        h, w = array.shape[:2]
+        width, height = size or (w, h)
+        item = self.scene().addPixmap(self._pixmap(array))
+        item.setTransform(QTransform.fromScale(width / w, height / h))
+        rect = QRectF(0, 0, width, height)
+        margin = max(width, height) * MARGIN  # volný prostor kolem obrázku při posunu
+        self.scene().setSceneRect(rect.adjusted(-margin, -margin, margin, margin))
+        self._image_rect = rect
         if fit:
             self.resetTransform()
-            self.fitInView(image_rect, Qt.KeepAspectRatio)
+            self.fitInView(rect, Qt.KeepAspectRatio)
+
+    def show_detail(self, array, x0, y0, sx, sy):
+        """Detail jako obraz zmenšený měřítky sx, sy, jehož levý horní roh je (x0, y0) v jeho mřížce."""
+        self.clear_detail()
+        item = self.scene().addPixmap(self._pixmap(array))
+        item.setPos(x0 / sx, y0 / sy)
+        item.setTransform(QTransform.fromScale(1 / sx, 1 / sy))
+        item.setZValue(1)
+        self._detail = item
+
+    def clear_detail(self):
+        if self._detail is not None:
+            self.scene().removeItem(self._detail)
+            self._detail = None
 
     def has_image(self):
-        return bool(self.scene().items())
+        return self._image_rect is not None
+
+    def visible(self):
+        """(viditelná část obrázku jako QRectF v pixelech výstupu nebo None, přiblížení =
+        pixelů obrazovky na pixel výstupu)."""
+        if self._image_rect is None:
+            return None, 1.0
+        rect = self.mapToScene(self.viewport().rect()).boundingRect().intersected(self._image_rect)
+        return (rect if not rect.isEmpty() else None), self.transform().m11()
 
     def get_state(self):
         """Přiblížení a střed pohledu ve scéně."""

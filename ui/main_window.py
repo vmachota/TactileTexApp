@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QProgressDialog, QComboB
                                QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
 from core import classify, depthmap, export_svg, image_io, trace
+from core.detail import render_detail
+from core.raster_source import RasterSource, subsample
 from core.styles import StyleLibrary, StyleTree
 from core.svg_source import SvgSource
 from .class_table import ClassTable
@@ -19,6 +21,10 @@ from .image_view import ImageView
 from .view3d import View3D
 
 
+OVERVIEW_PX = 1500       # delší strana přehledového obrazu
+MAX_DETAIL_PX = 16_000_000  # nejvýš bodů jednoho detailu
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -26,8 +32,14 @@ class MainWindow(QMainWindow):
         self.resize(1200, 800)
         self.fit_depth = True
         self.svg = None
+        self.source = None        # RasterSource nebo SvgSource (zdroj v plné kvalitě)
         self.edge_mask = None
         self.kind = None
+        self._loading = False
+        self.detail = None        # detail viditelné oblasti: (rgba, skupiny, výšky, x0, y0, sx, sy)
+        self.detail_job = None
+        self.shown_size = None    # rozměr výstupu, pro který jsou náhledy
+        self.max_height = 0.0
         self.rgba = self.labels = self.colors = self.heights = None
         self.path = ""
         self.library = StyleLibrary()
@@ -36,6 +48,10 @@ class MainWindow(QMainWindow):
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.delay = QTimer(self, singleShot=True, interval=600)
         self.poll = QTimer(self, interval=100)
+        self.preview_timer = QTimer(self, singleShot=True, interval=700)
+        self.detail_timer = QTimer(self, singleShot=True, interval=200)
+        self.detail_poll = QTimer(self, interval=100)
+        self.detail_executor = ThreadPoolExecutor(max_workers=1)
 
         self.open_button = QPushButton("Otevřít soubor…")
         self.side = QComboBox()
@@ -49,7 +65,13 @@ class MainWindow(QMainWindow):
         self.dpi.setRange(50, 2400)
         self.dpi.setValue(300)
         self.dpi.setSuffix(" dpi")
+        self.dpi.setKeyboardTracking(False)
         self.dpi_info = QLabel()
+        self.quality = QComboBox()
+        for percent in (25, 50, 75, 100):
+            self.quality.addItem(f"{percent} %", percent / 100)
+        self.quality.setCurrentIndex(3)
+        self.quality.setToolTip("Nejvyšší rozlišení náhledů vůči rozlišení výstupu. Export je vždy v plné kvalitě.")
         self.kmeans_button = QPushButton("Barevné skupiny…")
         self.shapes_button = QPushButton("Tvary podle pixelů…")
         self.elements_button = QPushButton("Podle prvků SVG")
@@ -60,7 +82,8 @@ class MainWindow(QMainWindow):
 
         top = QHBoxLayout()
         for widget in (self.open_button, self.side, self.size, self.size_info,
-                       self.dpi_info, self.dpi, self.kmeans_button, self.shapes_button,
+                       self.dpi_info, self.dpi, QLabel("Kvalita náhledu"), self.quality,
+                       self.kmeans_button, self.shapes_button,
                        self.elements_button, self.appearance_button, self.colors_button):
             top.addWidget(widget)
         top.addStretch()
@@ -141,7 +164,13 @@ class MainWindow(QMainWindow):
         self.delay.timeout.connect(self.run_build)
         self.poll.timeout.connect(self.check_build)
         self.auto.toggled.connect(self.schedule)
-        self.dpi.valueChanged.connect(self.update_info)
+        self.dpi.valueChanged.connect(self.dpi_changed)
+        self.quality.currentIndexChanged.connect(lambda: self.rebuild_preview())
+        self.preview_timer.timeout.connect(self.rebuild_preview)
+        self.detail_timer.timeout.connect(self.request_detail)
+        self.detail_poll.timeout.connect(self.check_detail)
+        self.image_view.view_changed.connect(self.detail_timer.start)
+        self.depth_view.view_changed.connect(self.detail_timer.start)
         self.set_mode(None)
         self.update_buttons()
 
@@ -195,8 +224,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Operace se nezdařila", str(error))
 
     def width_mm(self):
-        h, w = self.rgba.shape[:2]
-        return self.size.value() if self.side.currentIndex() == 0 else self.size.value() * w / h
+        value = self.size.value()
+        return value if self.side.currentIndex() == 0 else value * self.source.width_mm / self.source.height_mm
+
+    def export_size(self):
+        """Rozměr výstupu v pixelech: rastr beze změny, SVG podle zadaného dpi."""
+        if self.svg:
+            width = max(1, round(self.width_mm() / 25.4 * self.dpi.value()))
+            return width, max(1, round(width * self.svg.height_mm / self.svg.width_mm))
+        return self.source.width_px, self.source.height_px
 
     def set_mode(self, kind):
         """Typ souboru: None, "raster" nebo "svg"."""
@@ -206,26 +242,125 @@ class MainWindow(QMainWindow):
         self.update_buttons()
 
     def update_info(self):
-        if self.rgba is None:
+        if self.source is None:
             return
         width = self.width_mm()
-        if self.svg:
-            ratio = self.svg.height_mm / self.svg.width_mm
-            px = round(width / 25.4 * self.dpi.value())
-            self.dpi_info.setText(f"Export {px} × {round(px * ratio)} px")
-        else:
-            h, w = self.rgba.shape[:2]
-            ratio = h / w
-            self.dpi_info.setText(f"Rozlišení {w / width * 25.4:.0f} dpi")
-        self.size_info.setText(f"Tisk {width:.1f} × {width * ratio:.1f} mm")
+        w, h = self.export_size()
+        self.dpi_info.setText(f"Export {w} × {h} px" if self.svg else f"Rozlišení {w / width * 25.4:.0f} dpi")
+        self.size_info.setText(f"Tisk {width:.1f} × {width * h / w:.1f} mm")
 
     def size_changed(self):
         self.update_info()
         self.invalidate()
+        self.schedule_preview()
+
+    def dpi_changed(self):
+        self.update_info()
+        self.schedule_preview()
+
+    def schedule_preview(self):
+        """U SVG závisí rozlišení náhledu na velikosti a dpi, proto se po změně překreslí."""
+        if self.svg and not self._loading:
+            self.preview_timer.start()
+
+    def set_default_quality(self):
+        """Větší soubory se zobrazí ve nižší kvalitě, ať se nenačítají dlouho."""
+        w, h = self.export_size()
+        self.quality.blockSignals(True)
+        self.quality.setCurrentIndex(3 if w * h <= 4_000_000 else 1 if w * h <= 16_000_000 else 0)
+        self.quality.blockSignals(False)
+
+    def overview_size(self):
+        """Přehledový obraz: celý soubor v malém rozlišení (nejvýš podle kvality)."""
+        w, h = self.export_size()
+        scale = min(1.0, self.quality.currentData(), OVERVIEW_PX / max(w, h))
+        return max(1, round(w * scale)), max(1, round(h * scale))
+
+    def rebuild_preview(self, fit=False):
+        """Překreslí přehledový obraz; detail se dopočítá podle viditelné oblasti."""
+        if self.source is None or self._loading:
+            return
+        self.preview_timer.stop()
+        size = self.export_size()
+        fit = fit or size != self.shown_size  # souřadnice se změnily
+        with self.busy():
+            width, height = self.overview_size()
+            self.rgba, labels = self.source.region(width, height, 0, 0, width, height,
+                                                   self.labels is not None)
+            if self.labels is not None:
+                self.labels = labels
+            self.shown_size, self.detail = size, None
+            self.update_image(fit)
+            self.depth_view.show_array(None)  # depthmapa se dopočítá znovu
+            self.fit_depth = fit
+            self.invalidate()
+            self.detail_timer.start()
+
+    def request_detail(self):
+        """Dopočítá viditelnou oblast v rozlišení obrazovky (nejvýš podle kvality) na pozadí."""
+        rect, zoom = self.image_view.visible()
+        if self.source is None or self.rgba is None or rect is None or self.edge_mask is not None:
+            return self.clear_detail()
+        w, h = self.export_size()
+        overview = self.rgba.shape[1] / w
+        scale = min(1.0 if zoom >= 1 else 1 / 2 ** int(np.floor(np.log2(1 / zoom))),
+                    self.quality.currentData())
+        while True:  # příliš velký detail se zmenšuje
+            ws, hs = max(1, round(w * scale)), max(1, round(h * scale))
+            sx, sy = ws / w, hs / h
+            mx, my = rect.width() * 0.3, rect.height() * 0.3  # rezerva kolem viditelné oblasti
+            x0, x1 = max(0, int((rect.left() - mx) * sx)), min(ws, int(np.ceil((rect.right() + mx) * sx)))
+            y0, y1 = max(0, int((rect.top() - my) * sy)), min(hs, int(np.ceil((rect.bottom() + my) * sy)))
+            if (x1 - x0) * (y1 - y0) <= MAX_DETAIL_PX or scale <= overview:
+                break
+            scale /= 2
+        if scale <= overview * 1.5 or x1 <= x0 or y1 <= y0:  # přehledový obraz stačí
+            return self.clear_detail()
+        grouped = self.labels is not None
+        future = self.detail_executor.submit(
+            render_detail, self.source, (ws, hs), (x0, y0, x1, y1),
+            self.table.styles() if grouped else [], w / self.width_mm() * sx, grouped)
+        self.detail_job = (self.version, future, (x0, y0, sx, sy))
+        self.detail_poll.start()
+
+    def check_detail(self):
+        version, future, region = self.detail_job
+        if not future.done():
+            return
+        self.detail_poll.stop()
+        if version != self.version:  # mezitím se změnilo nastavení, dopočítá se znovu
+            return
+        try:
+            rgba, labels, heights = future.result()
+        except Exception:  # detail je jen doplněk, chyba se nehlásí
+            return
+        self.detail = (rgba, labels, heights, *region)
+        self.show_detail_layers()
+
+    def clear_detail(self):
+        self.detail = None
+        self.image_view.clear_detail()
+        self.depth_view.clear_detail()
+
+    def show_detail_layers(self):
+        """Vykreslí uložený detail přes přehledový obraz (obraz i depthmapu)."""
+        if self.detail is None or self.edge_mask is not None:
+            self.image_view.clear_detail()
+            self.depth_view.clear_detail()
+            return
+        rgba, labels, heights, x0, y0, sx, sy = self.detail
+        self.image_view.show_detail(self.compose(rgba, labels), x0, y0, sx, sy)
+        if heights is not None and self.heights is not None and self.max_height > 0:
+            gray = np.clip(heights / self.max_height * 255, 0, 255).astype(np.uint8)
+            self.depth_view.show_detail(gray, x0, y0, sx, sy)
+        else:
+            self.depth_view.clear_detail()
 
     def invalidate(self):
         self.version += 1
         self.heights = None
+        if self.detail:  # výšky detailu už neplatí
+            self.detail = (*self.detail[:2], None, *self.detail[3:])
         self.result.setText("Depthmapa není aktuální." if self.labels is not None else "")
         self.update_buttons()
         self.schedule()
@@ -239,19 +374,24 @@ class MainWindow(QMainWindow):
         self.build_button.setEnabled(self.labels is not None)
         self.export_button.setEnabled(self.heights is not None)
 
+    def compose(self, rgba, labels):
+        """Obraz podle volby Originál / Skupiny (výběr v tabulce se zvýrazní)."""
+        if self.view_mode.currentIndex() == 1 and labels is not None:
+            palette = np.array([[*c, 255] for c in self.colors] + [[0, 0, 0, 0]], np.uint8)
+            for leaf_id in self.table.selected_leaf_ids():
+                palette[leaf_id] = (255, 0, 255, 255)
+            return palette[labels]
+        return rgba
+
     def update_image(self, fit=False):
         if self.rgba is None:
             return
-        shown = self.rgba
-        if self.view_mode.currentIndex() == 1 and self.labels is not None:
-            palette = np.array([[*c, 255] for c in self.colors] + [[0, 0, 0, 0]], np.uint8)
-            for leaf_id in self.table.selected_leaf_ids():  # vybrané prvky se zvýrazní
-                palette[leaf_id] = (255, 0, 255, 255)
-            shown = palette[self.labels]
+        shown = self.compose(self.rgba, self.labels)
         if self.edge_mask is not None and self.edge_mask.shape == shown.shape[:2]:
             shown = shown.copy()
             shown[self.edge_mask] = (255, 0, 0, 255)
-        self.image_view.show_array(shown, fit)
+        self.image_view.show_array(shown, self.export_size(), fit)
+        self.show_detail_layers()
 
     def open_image(self):
         if not self.confirm_reset():
@@ -269,44 +409,60 @@ class MainWindow(QMainWindow):
 
     def reset_source(self, kind):
         self.labels = self.colors = None
+        self.detail = self.shown_size = None
         self.table.set_tree(None)
         self.clear_depth()
         self.view_mode.setCurrentIndex(0)
         self.set_mode(kind)
 
     def load_raster(self, path):
-        self.rgba, dpi = image_io.load_rgba(path)
-        self.svg, self.path = None, path
-        self.reset_source("raster")
-        if dpi:  # velikost z DPI uloženého v souboru, lze přepsat
-            self.side.setCurrentIndex(0)
-            self.size.setValue(self.rgba.shape[1] / dpi * 25.4)
-        self.update_image(fit=True)
-        self.size_changed()
+        rgba, dpi = image_io.load_rgba(path)
+        self._loading = True
+        try:
+            self.source, self.svg, self.path, self.rgba = RasterSource(rgba), None, path, None
+            self.reset_source("raster")
+            if dpi:  # velikost z DPI uloženého v souboru, lze přepsat
+                self.side.setCurrentIndex(0)
+                self.size.setValue(rgba.shape[1] / dpi * 25.4)
+            self.set_default_quality()
+        finally:
+            self._loading = False
+        self.rebuild_preview(fit=True)
 
     def load_svg(self, path):
         svg = SvgSource(path)
-        self.rgba, self.svg, self.path = svg.preview(1600), svg, path
-        self.reset_source("svg")
-        self.side.setCurrentIndex(0)
-        self.size.setValue(svg.width_mm)
-        self.update_image(fit=True)
-        self.size_changed()
+        self._loading = True
+        try:
+            self.source, self.svg, self.path, self.rgba = svg, svg, path, None
+            self.reset_source("svg")
+            self.side.setCurrentIndex(0)
+            self.size.setValue(svg.width_mm)
+            self.set_default_quality()
+        finally:
+            self._loading = False
+        self.rebuild_preview(fit=True)
+
+    def apply_raster_groups(self, labels, colors):
+        """Skupiny z klasifikace v plném rozlišení; náhled je z nich odvozený."""
+        self.source.set_labels(labels)
+        width, height = self.overview_size()
+        overview = self.source.region(width, height, 0, 0, width, height, True)[1]
+        self.apply_groups(overview, colors, StyleTree.flat(len(colors)))
 
     def apply_groups(self, labels, colors, tree):
-        self.labels, self.colors = labels, colors
+        self.labels, self.colors, self.detail = labels, colors, None
         self.table.set_tree(tree, colors)
         self.clear_depth()
         self.view_mode.setCurrentIndex(1)
         self.update_image()
         self.invalidate()
+        self.detail_timer.start()
 
     def groups_kmeans(self):
         dialog = KMeansDialog(self)
         if dialog.exec() and self.confirm_reset():
             with self.busy():
-                labels, colors = classify.classify(self.rgba, dialog.count())
-                self.apply_groups(labels, colors, StyleTree.flat(len(colors)))
+                self.apply_raster_groups(*classify.classify(self.source.rgba, dialog.count()))
 
     def groups_shapes(self):
         dialog = ShapesDialog(self, self.preview_edges)
@@ -315,15 +471,15 @@ class MainWindow(QMainWindow):
         self.update_image()
         if accepted and self.confirm_reset():
             with self.busy():
-                labels, colors = trace.classify_regions(self.rgba, **dialog.params())
-                self.apply_groups(labels, colors, StyleTree.flat(len(colors)))
+                self.apply_raster_groups(*trace.classify_regions(self.source.rgba, **dialog.params()))
 
     def preview_edges(self, threshold, smooth, show):
         """Hranové pixely v náhledu při nastavování prahu."""
         self.edge_mask = None
         if show:
             with self.busy():
-                self.edge_mask = trace.edges(self.rgba, threshold, smooth)[1]
+                mask = trace.edges(self.source.rgba, threshold, smooth)[1]
+                self.edge_mask = subsample(mask, *self.rgba.shape[:2])
         self.update_image()
 
     def groups_colors(self):
@@ -384,9 +540,12 @@ class MainWindow(QMainWindow):
             self.heights = future.result()
             max_mm = float(self.heights.max())
             gray = self.heights / max_mm * 255 if max_mm > 0 else self.heights
-            self.depth_view.show_array(gray.astype(np.uint8), fit=self.fit_depth)
+            self.max_height = max_mm
+            self.depth_view.show_array(gray.astype(np.uint8), self.export_size(), self.fit_depth)
             self.fit_depth = False
             self.sync_views(self.image_view, self.depth_view)
+            self.show_detail_layers()
+            self.detail_timer.start()
             self.view3d.set_data(self.heights, self.rgba, self.width_mm())
             text = f"V eufyMake nastavte výšku {max_mm:.2f} mm."
             if max_mm > 5:
@@ -402,21 +561,18 @@ class MainWindow(QMainWindow):
         if name.lower().endswith(".png"):
             name = name[:-4]
         with self.busy():
-            if self.svg:
-                paths = self.export_vector(name)
-            else:
-                paths = image_io.export(name, self.rgba, self.heights, self.width_mm())
+            paths = self.export_strips(name)
             if paths:
                 QMessageBox.information(self, "Exportováno", "\n".join(paths))
 
-    def export_vector(self, name):
-        """Rasterizace SVG po pruzích v zadaném rozlišení."""
-        dpi, width = self.dpi.value(), self.width_mm()
-        px = round(width / 25.4 * dpi)
-        total = px * round(px * self.svg.height_mm / self.svg.width_mm)
-        if total > 50_000_000 and QMessageBox.question(
+    def export_strips(self, name):
+        """Export v plné kvalitě po pruzích; na kvalitě náhledů nezávisí."""
+        width = self.width_mm()
+        w, h = self.export_size()
+        dpi = self.dpi.value() if self.svg else w / width * 25.4
+        if w * h > 50_000_000 and QMessageBox.question(
                 self, "Velký export",
-                f"Výstup bude mít {total / 1e6:.0f} mil. bodů a bude chvíli trvat. "
+                f"Výstup bude mít {w * h / 1e6:.0f} mil. bodů a bude chvíli trvat. "
                 "Pokračovat?") != QMessageBox.Yes:
             return None
         dialog = QProgressDialog("Exportuji…", "Zrušit", 0, 1000, self)
@@ -429,6 +585,6 @@ class MainWindow(QMainWindow):
             return not dialog.wasCanceled()
 
         try:
-            return export_svg.export(self.svg, self.table.styles(), width, dpi, name, progress)
+            return export_svg.export(self.source, self.table.styles(), width, dpi, name, progress)
         finally:
             dialog.close()
