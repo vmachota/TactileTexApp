@@ -96,7 +96,8 @@ class SvgSource:
         self.width_mm = w or self.viewbox[2] * PX
         self.height_mm = h or self.viewbox[3] * PX
 
-        self._built = {}  # způsob skupin -> (strom stylů, identifikační kopie dokumentu)
+        self._built = {}  # způsob skupin -> (strom stylů, identifikační kopie dokumentu, pořadí prvků)
+        self._layer_cache, self._active = {}, None  # texty vrstev a čísla neprázdných vrstev
         self.mode = "elements"  # "elements", "appearance" nebo "colors"
         self.palette = np.zeros((0, 3), np.uint8)
         self._use("elements")
@@ -111,8 +112,43 @@ class SvgSource:
             self.tree, self.flat, self._shared, self._order = StyleTree(), mode == "appearance", {}, []
             self._walk(root, self.tree.root, _paint(root, {"fill": "black", "stroke": "none",
                                                            "stroke-width": "1"}))
+            if mode == "elements":  # vrstvy: skupiny na nejvyšší úrovni a souvislé řady samostatných prvků
+                self._root, self._members = root, self._layer_members(root)
             self._built[mode] = (self.tree, ET.tostring(root, encoding="unicode"), self._order)
         self.tree, self.id_text, self._order = self._built[mode]
+
+    @staticmethod
+    def _layer_members(root):
+        """Prvky nejvyšší úrovně rozdělené do vrstev podle pořadí v dokumentu."""
+        members, run = [], None
+        for child in root:
+            tag = _local(child.tag) if isinstance(child.tag, str) else ""
+            if not tag or tag in SKIP:
+                continue
+            if tag in ("g", "a"):
+                members.append([child])
+                run = None
+            else:
+                if run is None:
+                    run = []
+                    members.append(run)
+                run.append(child)
+        return members
+
+    def _layer_text(self, index):
+        """Identifikační kopie dokumentu, ve které je vidět jen vrstva číslo index."""
+        if index not in self._layer_cache:
+            hidden = [el for j, group in enumerate(self._members) if j != index for el in group]
+            saved = [el.get("style") for el in hidden]
+            for el in hidden:
+                el.set("style", (el.get("style") or "") + ";display:none")
+            self._layer_cache[index] = ET.tostring(self._root, encoding="unicode")
+            for el, style in zip(hidden, saved):
+                if style is None:
+                    del el.attrib["style"]
+                else:
+                    el.set("style", style)
+        return self._layer_cache[index]
 
     def _leaf(self, name, parent, paint, fill, stroke, unique):
         """Uzel stromu pro prvek; při třídění podle vzhledu sdílejí uzel všechny prvky se stejným vzhledem."""
@@ -159,6 +195,7 @@ class SvgSource:
                 continue
             node = self._leaf(base, parent, paint, fill, stroke, id(child) if tag in ("use", "image") else None)
             self._order.append((node.fill_id, node.stroke_id))  # pořadí kreslených prvků
+            node.image = node.image or tag in ("use", "image")
             _clean(child, {"fill": _hex(node.fill_id), "stroke": _hex(node.stroke_id),
                            "fill-opacity": "1", "stroke-opacity": "1"})
 
@@ -182,18 +219,37 @@ class SvgSource:
         """Původní barvy (barevný výstup)."""
         return self._draw(self.text, width, total_height, y0, y1)
 
-    def render_labels(self, width, total_height, y0, y1, x0=0, x1=None):
+    def render_labels(self, width, total_height, y0, y1, x0=0, x1=None, text=None, count=None):
         """Číslo listu stromu stylů v každém pixelu, -1 = žádný prvek."""
-        rgba = self._draw(self.id_text, width, total_height, y0, y1, x0, x1)
+        rgba = self._draw(text or self.id_text, width, total_height, y0, y1, x0, x1)
+        count = len(self.tree.leaves) if count is None else count
         packed = _pack(rgba)
         labels = packed.astype(np.int32) - 1
-        labels[(rgba[..., 3] < 128) | (labels >= len(self.tree.leaves))] = -1
+        labels[(rgba[..., 3] < 128) | (labels >= count)] = -1
         return labels
 
     def rasters(self, width, height):
-        """Barevný rastr a rastr prvků (číslo listu stromu 'elements', -1 = nic) v pracovním rozlišení."""
+        """Barevný rastr a rastry vrstev (číslo prvku stromu 'elements', -1 = nic) v pracovním rozlišení."""
         self._use("elements")
-        return self._draw(self.text, width, height, 0, height), self.render_labels(width, height, 0, height)
+        count = len(self.tree.leaves)
+        rgba = self._draw(self.text, width, height, 0, height)
+        stack, self._active = [], []
+        for index in range(len(self._members)):
+            labels = self.render_labels(width, height, 0, height, 0, None, self._layer_text(index), count)
+            if (labels >= 0).any():  # prázdné vrstvy se vynechají
+                stack.append(labels)
+                self._active.append(index)
+        return rgba, stack
+
+    def layer_labels(self, width, total_height, y0, y1):
+        """Pruhy rastrů neprázdných vrstev (číslo prvku stromu 'elements')."""
+        count = len(self._built["elements"][0].leaves)
+        return [self.render_labels(width, total_height, y0, y1, 0, None, self._layer_text(i), count)
+                for i in self._active]
+
+    def image_ids(self):
+        """Čísla skupin, které jsou vložené obrázky."""
+        return [i for i, (node, _) in enumerate(self.tree.leaves) if node.image]
 
     def appearance_map(self):
         """Pro každý list stromu 'elements' číslo skupiny se stejným vzhledem."""
@@ -208,21 +264,24 @@ class SvgSource:
                 mapping[e_stroke] = a_stroke
         return mapping
 
-    def group_labels(self, mode, rgba, ids):
-        """Skupiny pro zvolený způsob ("elements", "appearance", "colors") z hotových rastrů,
-        bez dalšího vykreslování. Vrací (skupiny, typická barva každé skupiny)."""
+    def group_labels(self, mode, rgba, stack):
+        """Skupiny pro zvolený způsob ("elements", "appearance", "colors") z hotových rastrů vrstev,
+        bez dalšího vykreslování. Vrací (skupiny podle viditelného prvku, typická barva skupin, vrstvy)."""
         self.mode = mode
         if mode == "colors":
-            labels = self._palette_groups(rgba)
+            layers = [self._palette_groups(rgba)]
         elif mode == "appearance":
             mapping = self.appearance_map()
-            labels = np.where(ids >= 0, mapping[ids.clip(0)], -1).astype(np.int32)
+            layers = [np.where(ids >= 0, mapping[ids.clip(0)], -1).astype(np.int32) for ids in stack]
             self._use("appearance")
         else:
             self._use("elements")
-            labels = ids
+            layers = stack
+        labels = layers[0]
+        for layer in layers[1:]:  # horní vrstva přepisuje dolní
+            labels = np.where(layer >= 0, layer, labels)
         count = len(self.palette) if mode == "colors" else len(self.tree.leaves)
-        return labels, self._mean_colors(labels, rgba, count)
+        return labels, self._mean_colors(labels, rgba, count), layers
 
     def _palette_groups(self, rgba):
         """Skupiny podle barev zapsaných v SVG (výplň a obrys); ostatní barvy se přiřadí nejbližší."""
@@ -270,8 +329,12 @@ class SvgSource:
         return labels
 
     def strip(self, width, total_height, y0, y1):
-        """Barevný obrázek a mřížka skupin pro řádky y0..y1 podle zvoleného způsobu skupin."""
+        """Barevný obrázek a vrstvy skupin pro řádky y0..y1 podle zvoleného způsobu skupin."""
         rgba = self.render(width, total_height, y0, y1)
         if self.mode == "colors":
-            return rgba, self._by_palette(rgba)
-        return rgba, self.render_labels(width, total_height, y0, y1)
+            return rgba, [self._by_palette(rgba)]
+        layers = self.layer_labels(width, total_height, y0, y1)
+        if self.mode == "appearance":
+            mapping = self.appearance_map()
+            layers = [np.where(ids >= 0, mapping[ids.clip(0)], -1).astype(np.int32) for ids in layers]
+        return rgba, layers

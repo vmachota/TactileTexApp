@@ -3,10 +3,11 @@ from pathlib import Path
 
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QValidator
-from PySide6.QtWidgets import (QCheckBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QPushButton,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QPushButton,
                                QWidget)
 
-COLUMNS = [("Výška výplně (mm)", "height_mm"), ("Výška obrysu (mm)", "stroke_height_mm"),
+OPERATIONS = [("Viditelná", "visible"), ("Přičíst", "add"), ("Odečíst", "subtract")]
+COLUMNS = [("Operace", "operation"), ("Výška výplně (mm)", "height_mm"), ("Výška obrysu (mm)", "stroke_height_mm"),
            ("Textura", "texture_path"), ("Výška textury (mm)", "texture_height_mm"),
            ("Šířka vzoru (mm)", "pattern_size_mm"), ("Natočení (°)", "angle"),
            ("Invertovat", "invert"), ("Textura i na obrys", "stroke_texture")]
@@ -52,6 +53,14 @@ def make_cell(parent, key, on_change, on_clear=None):
             widget.cleared.connect(on_clear)
             widget.setToolTip("Smazáním hodnoty se převezme od nadřazené skupiny")
         return widget, widget
+    if key == "operation":
+        widget = QComboBox()
+        for text, data in OPERATIONS:
+            widget.addItem(text, data)
+        widget.setToolTip("Viditelná = základ podle viditelného prvku, přičíst / odečíst = k základu "
+                          "se přičte / odečte výška (výsledek nejméně 0)")
+        widget.currentIndexChanged.connect(lambda i: on_change(widget.itemData(i)))
+        return widget, widget
     if key in CHECKS:
         widget = QCheckBox()
         widget.toggled.connect(on_change)
@@ -83,6 +92,8 @@ def show_value(key, widget, value, source="own", enabled=True):
         widget.setToolTip(value)
     elif key in CHECKS:
         widget.setChecked(value)
+    elif key == "operation":
+        widget.setCurrentIndex(max(0, widget.findData(value)))
     elif abs(widget.value() - value) > 1e-9:
         widget.setValue(value)
     widget.blockSignals(False)

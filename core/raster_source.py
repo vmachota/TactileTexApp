@@ -19,6 +19,7 @@ class RasterSource:
         self.width_mm, self.height_mm = float(self.width_px), float(self.height_px)
         self.rgba = rgba
         self._rgba, self._labels = [rgba], []  # úrovně pyramidy: 0 = plné rozlišení
+        self._stack = None  # vrstvy skupin (u SVG), jinak None
         self._lock = threading.Lock()
 
     @property
@@ -27,6 +28,21 @@ class RasterSource:
 
     def set_labels(self, labels):
         self._labels = [labels]
+
+    @property
+    def stack(self):
+        return self._stack
+
+    def set_stack(self, stack):
+        self._stack = stack
+
+    def stack_region(self, width, height, x0, y0, x1, y1):
+        """Vrstvy skupin pro obdélník [x0:x1, y0:y1] obrazu width × height (nejbližší pixel) nebo None."""
+        if not self._stack:
+            return None
+        xs = np.minimum(((np.arange(x0, x1) + 0.5) * self.width_px / width).astype(np.int64), self.width_px - 1)
+        ys = np.minimum(((np.arange(y0, y1) + 0.5) * self.height_px / height).astype(np.int64), self.height_px - 1)
+        return [layer[np.ix_(ys, xs)] for layer in self._stack]
 
     def _level(self, k, with_labels):
         """Obraz (a skupiny) zmenšený 2^k krát; zmenšeniny se tvoří postupně a ukládají."""
@@ -65,4 +81,6 @@ class RasterSource:
 
     def strip(self, width, total_height, y0, y1):
         """Pruh obrazu a skupin pro export (stejné rozhraní jako u SvgSource)."""
+        if self._stack:
+            return self.rgba[y0:y1], [layer[y0:y1] for layer in self._stack]
         return self.rgba[y0:y1], self.labels[y0:y1]

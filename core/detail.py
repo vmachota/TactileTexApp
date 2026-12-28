@@ -9,5 +9,7 @@ def render_detail(source, size, region, styles, px_per_mm, with_labels):
     rgba, labels = source.region(width, height, *region, labels=with_labels)
     heights = None
     if labels is not None:
-        heights = depthmap.build(labels, styles, px_per_mm, y_offset=region[1], x_offset=region[0])
+        stack = source.stack_region(width, height, *region)
+        heights = depthmap.build(stack if stack else labels, styles, px_per_mm,
+                                 y_offset=region[1], x_offset=region[0])
     return rgba, labels, heights

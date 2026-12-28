@@ -34,7 +34,8 @@ class MainWindow(QMainWindow):
         self.fit_depth = True
         self.svg = None
         self.source = None        # RasterSource: rastr, ze kterého se zobrazuje (u SVG pracovní rastr)
-        self.source_ids = None    # u SVG rastr prvků (číslo listu stromu v každém pixelu)
+        self.source_ids = None    # u SVG rastry vrstev (číslo prvku stromu v každém pixelu)
+        self.stack = None         # vrstvy skupin přehledového obrazu (u SVG)
         self.export_dims = None   # rozměr výstupu v pixelech
         self.edge_mask = None
         self.kind = None
@@ -272,6 +273,7 @@ class MainWindow(QMainWindow):
                                                    self.labels is not None)
             if self.labels is not None:
                 self.labels = labels
+            self.stack = self.source.stack_region(width, height, 0, 0, width, height)
             self.shown_size, self.detail = size, None
             self.update_image(fit)
             self.depth_view.show_array(None)  # depthmapa se dopočítá znovu
@@ -361,9 +363,16 @@ class MainWindow(QMainWindow):
         """Obraz podle volby Originál / Skupiny (výběr v tabulce se zvýrazní)."""
         if self.view_mode.currentIndex() == 1 and labels is not None:
             palette = np.array([[*c, 255] for c in self.colors] + [[0, 0, 0, 0]], np.uint8)
-            for leaf_id in self.table.selected_leaf_ids():
+            selected = self.table.selected_leaf_ids()
+            for leaf_id in selected:
                 palette[leaf_id] = (255, 0, 255, 255)
-            return palette[labels]
+            shown = palette[labels]
+            if self.svg and self.svg.mode != "colors":  # vložené obrázky se ukazují v původních barvách
+                images = [i for i in self.svg.image_ids() if i not in selected]
+                if images:
+                    mask = np.isin(labels, images)
+                    shown[mask] = rgba[mask]
+            return shown
         return rgba
 
     def update_image(self, fit=False):
@@ -391,7 +400,7 @@ class MainWindow(QMainWindow):
 
     def reset_source(self, kind):
         self.labels = self.colors = None
-        self.detail = self.shown_size = None
+        self.detail = self.shown_size = self.stack = None
         self.table.set_tree(None)
         self.clear_depth()
         self.view_mode.setCurrentIndex(0)
@@ -477,10 +486,12 @@ class MainWindow(QMainWindow):
     def svg_rasters(svg, width, height):
         return svg.rasters(width, height)
 
-    def apply_raster_groups(self, labels, colors, tree=None):
+    def apply_raster_groups(self, labels, colors, tree=None, stack=None):
         """Skupiny z klasifikace v plném rozlišení; náhled je z nich odvozený."""
         self.source.set_labels(labels)
+        self.source.set_stack(stack)
         width, height = self.overview_size()
+        self.stack = self.source.stack_region(width, height, 0, 0, width, height)
         overview = self.source.region(width, height, 0, 0, width, height, True)[1]
         self.apply_groups(overview, colors, tree or StyleTree.flat(len(colors)))
 
@@ -534,10 +545,10 @@ class MainWindow(QMainWindow):
         if not self.confirm_reset():
             return
         with self.busy():
-            labels, colors = self.svg.group_labels(mode, self.source.rgba, self.source_ids)
+            labels, colors, stack = self.svg.group_labels(mode, self.source.rgba, self.source_ids)
             self.svg.tree.reset_values()  # strom může pocházet z dřívějšího použití
             tree = StyleTree.flat(len(colors)) if mode == "colors" else self.svg.tree
-            self.apply_raster_groups(labels, colors, tree)
+            self.apply_raster_groups(labels, colors, tree, stack)
 
     def groups_elements(self):
         self.groups_svg("elements")
@@ -554,7 +565,7 @@ class MainWindow(QMainWindow):
             return
         self.delay.stop()
         px_per_mm = self.rgba.shape[1] / self.width_mm()
-        future = self.executor.submit(depthmap.build, self.labels,
+        future = self.executor.submit(depthmap.build, self.stack if self.stack else self.labels,
                                       self.table.styles(), px_per_mm)
         self.job = (self.version, future)
         self.result.setText("Počítám…")

@@ -81,7 +81,7 @@ class ClassTable(QTreeWidget):
     def _set(self, node, key, value):
         if node.style_ref:  # prvek se stylem: změna upraví styl, tedy všechny prvky, které ho používají
             node.style_ref.values[key] = value
-        elif key in CHECKS and value == node.inherited(key):  # návrat na zděděnou hodnotu
+        elif key in CHECKS + ("operation",) and value == node.inherited(key):  # návrat na zděděnou hodnotu
             node.own.pop(key, None)
         else:
             node.own[key] = value
@@ -122,6 +122,8 @@ class ClassTable(QTreeWidget):
         """Skupina nastavuje vše, prvek jen to, co má (výplň nebo obrys)."""
         if node.children:
             return True
+        if key == "operation":
+            return node.fill_id is not None or node.stroke_id is not None
         return (node.stroke_id if key in ("stroke_height_mm", "stroke_texture") else node.fill_id) is not None
 
     def refresh(self):

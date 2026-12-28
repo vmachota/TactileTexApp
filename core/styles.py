@@ -4,7 +4,7 @@ from dataclasses import replace
 from .depthmap import ClassStyle
 
 KEYS = ("height_mm", "texture_path", "texture_height_mm", "pattern_size_mm", "angle", "invert",
-        "stroke_height_mm", "stroke_texture")
+        "stroke_height_mm", "stroke_texture", "operation")
 FILL_KEYS = KEYS[:6]  # vlastnosti výplně
 DEFAULT = ClassStyle()
 EXTRA = {"stroke_height_mm": 0.0, "stroke_texture": False}  # vlastnosti obrysu
@@ -21,6 +21,7 @@ class Node:
         self.name, self.parent = name, parent
         self.fill_id = self.stroke_id = None
         self.style_ref = None  # přiřazený styl ze správce stylů
+        self.image = False     # vložený obrázek
         self.children, self.own = [], {}  # own = hodnoty nastavené přímo na tomto uzlu
         if parent:
             parent.children.append(self)
@@ -46,12 +47,13 @@ class Node:
         return value
 
     def style(self, kind="fill"):
+        operation = self.get("operation")[0]
         if kind == "stroke":  # obrys: vlastní výška, textura výplně jen na přání
             height = self.get("stroke_height_mm")[0]
             if self.get("stroke_texture")[0]:
                 return replace(self.style(), height_mm=height)
-            return ClassStyle(height_mm=height)
-        return ClassStyle(**{key: self.get(key)[0] for key in FILL_KEYS})
+            return ClassStyle(height_mm=height, operation=operation)
+        return ClassStyle(**{key: self.get(key)[0] for key in FILL_KEYS}, operation=operation)
 
     def ids(self):
         """Čísla skupin pixelů v tomto uzlu a pod ním."""

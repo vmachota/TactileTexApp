@@ -17,6 +17,7 @@
 - [ ] Ukládání a otevírání projektů (obrázek, textury, klasifikace, nastavení)
 - [ ] Ruční úpravy (spíše přepsání atributu), uložené odděleně od přepočtu
 - [ ] Popup s průběhem při načítání velkých souborů a při exportu (u SVG hotový, zrušení importu zatím nejde)
+- [ ] Paměť při velkých rastrech: odhad náročnosti v dialogu importu, srozumitelná zpráva při nedostatku paměti, kontrola volné paměti, klasifikace po pruzích, případně nižší pracovní rastr
 - [ ] Úpravy rozhraní: přesunout nastavení kvality a další prvky mimo horní lištu (někdy se na UI podíváme)
 
 ## Klasifikace rastrů
@@ -58,6 +59,9 @@
 - [ ] Částečné styly (jen některé vlastnosti), odpojení stylu a „Uložit jako styl“
 - [x] Původ hodnoty v tabulce (vlastní normálně, ze stylu modře, zděděná šedě)
 - [ ] Ukládání knihovny stylů (JSON v uživatelské složce, přenosné cesty textur)
+- [x] Operace Viditelná / Přičíst / Odečíst jako součást stylu (základ podle viditelného prvku, přičíst, odečíst, omezit zdola na 0)
+- [ ] Operace: uvnitř jedné vrstvy (skupina na nejvyšší úrovni SVG) platí pro pixel jen horní prvek; úsporné uložení vrstev v paměti
+- [ ] Operace při exportu z vektoru po pruzích: každá vrstva se vykresluje zvlášť (pomalejší)
 - [ ] Ruční seskupení prvků a přejmenování, viditelnost (oko jako v Affinity)
 - [ ] Změna pořadí a přesun prvků do jiné skupiny (přetahování, strom se překreslí z modelu), nová skupina
 - [ ] Vrácení vlastní hodnoty na zděděnou (jiný způsob ovládání než kontextové menu)
