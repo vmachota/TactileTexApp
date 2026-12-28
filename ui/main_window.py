@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QProgressDialog, QComboB
 
 from core import classify, depthmap, export_svg, image_io, trace
 from core.detail import render_detail
-from core.raster_source import WORK_CAP, RasterSource, subsample
+from core.raster_source import RasterSource, subsample
 from core.styles import StyleLibrary, StyleTree
 from core.svg_source import SvgSource
 from .class_table import ClassTable
@@ -426,13 +426,12 @@ class MainWindow(QMainWindow):
         except Exception as error:
             QMessageBox.warning(self, "Operace se nezdařila", str(error))
             return
-        dialog = SvgImportDialog(self, svg.width_mm, svg.height_mm)
+        dialog = SvgImportDialog(self, svg.width_mm, svg.height_mm, self.benchmark(svg))
         if not dialog.exec():
             return
         width_mm, _ = dialog.values()
         w, h = dialog.pixels()
-        scale = min(1.0, (WORK_CAP / (w * h)) ** 0.5)  # pracovní rastr má nejvýš WORK_CAP pixelů
-        rasters = self.run_import(svg, max(1, round(w * scale)), max(1, round(h * scale)))
+        rasters = self.run_import(svg, *dialog.work_size())
         if rasters is None:
             return
         self._loading = True
@@ -446,6 +445,15 @@ class MainWindow(QMainWindow):
         finally:
             self._loading = False
         self.rebuild_preview(fit=True)
+
+    def benchmark(self, svg):
+        """Orientační doba vykreslení jednoho megapixelu na tomto počítači (měří se malý vzorek)."""
+        width = 800
+        height = max(1, round(width * svg.height_mm / svg.width_mm))
+        start = time.perf_counter()
+        with self.busy():
+            svg.rasters(width, height)
+        return (time.perf_counter() - start) / (width * height / 1e6)
 
     def run_import(self, svg, width, height):
         """Vykreslí SVG do rastrů (barvy a prvky) s oknem průběhu; vrací (rgba, ids) nebo None."""

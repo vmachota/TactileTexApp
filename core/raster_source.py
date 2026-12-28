@@ -5,9 +5,6 @@ import cv2
 import numpy as np
 
 
-WORK_CAP = 40_000_000  # nejvíc pixelů pracovního rastru
-
-
 def subsample(array, height, width):
     """Zmenšení výběrem pixelů (vhodné pro skupiny a masky, nevznikají nové hodnoty)."""
     ys = np.arange(height) * array.shape[0] // height
