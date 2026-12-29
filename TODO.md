@@ -59,7 +59,7 @@
 - [ ] Částečné styly (jen některé vlastnosti), odpojení stylu a „Uložit jako styl“
 - [x] Původ hodnoty v tabulce (vlastní normálně, ze stylu modře, zděděná šedě)
 - [ ] Ukládání knihovny stylů (JSON v uživatelské složce, přenosné cesty textur)
-- [x] Operace Viditelná / Přičíst / Odečíst jako součást stylu (základ podle viditelného prvku, přičíst, odečíst, omezit zdola na 0)
+- [x] Operace Základ / Přičíst / Odečíst / Ignorovat jako součást stylu; základ podle viditelného prvku nebo nejvyšší výšky (globální režim), omezení zdola na 0
 - [ ] Operace: uvnitř jedné vrstvy (skupina na nejvyšší úrovni SVG) platí pro pixel jen horní prvek; úsporné uložení vrstev v paměti
 - [ ] Operace při exportu z vektoru po pruzích: každá vrstva se vykresluje zvlášť (pomalejší)
 - [ ] Ruční seskupení prvků a přejmenování, viditelnost (oko jako v Affinity)

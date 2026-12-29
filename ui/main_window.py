@@ -15,6 +15,7 @@ from core.detail import render_detail
 from core.raster_source import RasterSource, subsample
 from core.styles import StyleLibrary, StyleTree
 from core.svg_source import SvgSource
+from .cells import Combo, DoubleSpin
 from .class_table import ClassTable
 from .group_dialogs import KMeansDialog, RasterImportDialog, ShapesDialog, SvgImportDialog
 from .style_manager import StyleManager
@@ -57,9 +58,9 @@ class MainWindow(QMainWindow):
         self.detail_executor = ThreadPoolExecutor(max_workers=1)
 
         self.open_button = QPushButton("Otevřít soubor…")
-        self.side = QComboBox()
+        self.side = Combo()
         self.side.addItems(["Šířka", "Výška"])
-        self.size = QDoubleSpinBox()
+        self.size = DoubleSpin()
         self.size.setRange(1, 2000)
         self.size.setValue(150)
         self.size.setSuffix(" mm")
@@ -68,7 +69,7 @@ class MainWindow(QMainWindow):
             widget.setEnabled(False)
             widget.setToolTip("Velikost a rozlišení se nastavují při importu a pak už nejdou změnit.")
         self.dpi_info = QLabel()
-        self.quality = QComboBox()
+        self.quality = Combo()
         for percent in (25, 50, 75, 100):
             self.quality.addItem(f"{percent} %", percent / 100)
         self.quality.setCurrentIndex(3)
@@ -78,7 +79,7 @@ class MainWindow(QMainWindow):
         self.elements_button = QPushButton("Podle prvků SVG")
         self.appearance_button = QPushButton("Podle vzhledu SVG")
         self.colors_button = QPushButton("Podle barev SVG")
-        self.view_mode = QComboBox()
+        self.view_mode = Combo()
         self.view_mode.addItems(["Originál", "Skupiny"])
 
         top = QHBoxLayout()
@@ -98,7 +99,7 @@ class MainWindow(QMainWindow):
         self.sync = QCheckBox("Synchronizovat s obrázkem")
         self.deselect = QPushButton("Zrušit výběr skupiny")
         self.deselect.setEnabled(False)
-        self.depth_mode = QComboBox()
+        self.depth_mode = Combo()
         self.depth_mode.addItems(["2D depthmapa", "3D pohled"])
         previews.addWidget(self.panel(self.image_view, self.view_mode, self.deselect))
         previews.addWidget(self.panel(self.depth_stack, self.depth_mode, self.sync))
@@ -109,11 +110,15 @@ class MainWindow(QMainWindow):
         self.bottom_stack = QStackedWidget()
         self.bottom_stack.addWidget(self.table)
         self.bottom_stack.addWidget(self.styles_view)
-        self.bottom_mode = QComboBox()
+        self.bottom_mode = Combo()
+        self.base_mode = Combo()
+        self.base_mode.addItem("Viditelný prvek", "visible")
+        self.base_mode.addItem("Nejvyšší výška", "highest")
+        self.base_mode.setToolTip("Jak se určí základ výšky tam, kde se překrývá víc prvků se základem")
         self.bottom_mode.addItems(["Skupiny", "Styly"])
         vertical = QSplitter(Qt.Vertical)
         vertical.addWidget(previews)
-        vertical.addWidget(self.panel(self.bottom_stack, self.bottom_mode))
+        vertical.addWidget(self.panel(self.bottom_stack, self.bottom_mode, QLabel("Základ výšky"), self.base_mode))
         vertical.setSizes([520, 230])
 
         self.build_button = QPushButton("Vytvořit depthmapu")
@@ -147,6 +152,7 @@ class MainWindow(QMainWindow):
         self.table.itemSelectionChanged.connect(self.update_image)
         self.table.changed.connect(self.invalidate)
         self.bottom_mode.currentIndexChanged.connect(self.bottom_stack.setCurrentIndex)
+        self.base_mode.currentIndexChanged.connect(lambda: self.invalidate())
         self.bottom_mode.currentIndexChanged.connect(
             lambda i: self.styles_view.rebuild() if i == 1 else None)  # nové styly z tabulky skupin
         self.styles_view.changed.connect(self.styles_changed)
@@ -304,7 +310,8 @@ class MainWindow(QMainWindow):
         grouped = self.labels is not None
         future = self.detail_executor.submit(
             render_detail, self.source, (ws, hs), (x0, y0, x1, y1),
-            self.table.styles() if grouped else [], w / self.width_mm() * sx, grouped)
+            self.table.styles() if grouped else [], w / self.width_mm() * sx, grouped,
+            self.base_mode.currentData())
         self.detail_job = (self.version, future, (x0, y0, sx, sy))
         self.detail_poll.start()
 
@@ -566,7 +573,7 @@ class MainWindow(QMainWindow):
         self.delay.stop()
         px_per_mm = self.rgba.shape[1] / self.width_mm()
         future = self.executor.submit(depthmap.build, self.stack if self.stack else self.labels,
-                                      self.table.styles(), px_per_mm)
+                                      self.table.styles(), px_per_mm, 0, 0, self.base_mode.currentData())
         self.job = (self.version, future)
         self.result.setText("Počítám…")
         self.poll.start()
@@ -635,6 +642,7 @@ class MainWindow(QMainWindow):
             return not dialog.wasCanceled()
 
         try:
-            return export_svg.export(self.export_source(), self.table.styles(), width, dpi, name, progress)
+            return export_svg.export(self.export_source(), self.table.styles(), width, dpi, name, progress,
+                                     self.base_mode.currentData())
         finally:
             dialog.close()

@@ -46,9 +46,31 @@ def _style(el):
 
 def _paint(el, inherited):
     """Výplň a obrys prvku včetně zděděných hodnot."""
-    own = {k: el.get(k) for k in ("fill", "stroke", "stroke-width") if el.get(k) is not None}
-    own.update({k: v for k, v in _style(el).items() if k in ("fill", "stroke", "stroke-width")})
-    return {**inherited, **own}
+    keys = ("fill", "stroke", "stroke-width", "fill-opacity", "stroke-opacity")
+    own = {k: el.get(k) for k in keys if el.get(k) is not None}
+    own.update({k: v for k, v in _style(el).items() if k in keys})
+    merged = {**inherited, **own}
+    # opacity se u skupin a prvků násobí (není zděděná hodnota)
+    merged["alpha"] = inherited.get("alpha", 1.0) * _number(_style(el).get("opacity", el.get("opacity")))
+    return merged
+
+
+def _number(value, default=1.0):
+    """Číslo z hodnoty atributu (i s procenty); neplatná hodnota = default."""
+    try:
+        text = str(value).strip()
+        return float(text[:-1]) / 100 if text.endswith("%") else float(text)
+    except (TypeError, ValueError):
+        return default
+
+
+def _alpha(paint, key):
+    """Krytí výplně nebo obrysu včetně průhlednosti skupin (0 = neviditelné, 1 = plné)."""
+    return round(_number(paint.get(key)) * paint.get("alpha", 1.0), 2)
+
+
+def _label(color, alpha):
+    return color if alpha >= 1 else f"{color} (krytí {round(alpha * 100)} %)"
 
 
 def _stroke_visible(paint):
@@ -81,6 +103,7 @@ def _hex(leaf_id):
 class SvgSource:
     def __init__(self, path):
         self.text = Path(path).read_text(encoding="utf-8-sig")
+        self.dir = str(Path(path).resolve().parent)  # odtud se načítají obrázky odkazované souborem
         root = ROOT.search(self.text)
         if not root:
             raise ValueError("Soubor není platné SVG.")
@@ -110,10 +133,14 @@ class SvgSource:
         if mode not in self._built:
             root = ET.fromstring(self.text)
             self.tree, self.flat, self._shared, self._order = StyleTree(), mode == "appearance", {}, []
+            self._top_of = {id(el): id(top) for top in root for el in top.iter()}  # prvek -> jeho vrstva
+            self._nonempty = set()  # vrstvy, které obsahují kreslené prvky
             self._walk(root, self.tree.root, _paint(root, {"fill": "black", "stroke": "none",
                                                            "stroke-width": "1"}))
             if mode == "elements":  # vrstvy: skupiny na nejvyšší úrovni a souvislé řady samostatných prvků
                 self._root, self._members = root, self._layer_members(root)
+                self._used = [i for i, group in enumerate(self._members)
+                              if any(id(el) in self._nonempty for el in group)]  # prázdné se nevykreslují
             self._built[mode] = (self.tree, ET.tostring(root, encoding="unicode"), self._order)
         self.tree, self.id_text, self._order = self._built[mode]
 
@@ -136,28 +163,31 @@ class SvgSource:
         return members
 
     def _layer_text(self, index):
-        """Identifikační kopie dokumentu, ve které je vidět jen vrstva číslo index."""
+        """Identifikační kopie dokumentu, ve které je jen vrstva číslo index (ostatní jsou odstraněné,
+        takže se text rychleji zpracovává)."""
         if index not in self._layer_cache:
-            hidden = [el for j, group in enumerate(self._members) if j != index for el in group]
-            saved = [el.get("style") for el in hidden]
-            for el in hidden:
-                el.set("style", (el.get("style") or "") + ";display:none")
-            self._layer_cache[index] = ET.tostring(self._root, encoding="unicode")
-            for el, style in zip(hidden, saved):
-                if style is None:
-                    del el.attrib["style"]
-                else:
-                    el.set("style", style)
+            root = self._root
+            position = {id(el): i for i, el in enumerate(root)}
+            hidden = sorted((position[id(el)], el) for j, group in enumerate(self._members)
+                            if j != index for el in group)
+            for _, el in hidden:
+                root.remove(el)
+            self._layer_cache[index] = ET.tostring(root, encoding="unicode")
+            for position, el in hidden:  # vrácení na původní místa (vzestupně podle pozice)
+                root.insert(position, el)
         return self._layer_cache[index]
 
     def _leaf(self, name, parent, paint, fill, stroke, unique):
         """Uzel stromu pro prvek; při třídění podle vzhledu sdílejí uzel všechny prvky se stejným vzhledem."""
         if not self.flat:
             return self.tree.add(name, parent, fill=fill, stroke=stroke)
-        key = unique or (paint["fill"] if fill else None, paint["stroke"] if stroke else None,
+        fill_alpha, stroke_alpha = _alpha(paint, "fill-opacity"), _alpha(paint, "stroke-opacity")
+        key = unique or (paint["fill"] if fill else None, fill_alpha if fill else None,
+                         paint["stroke"] if stroke else None, stroke_alpha if stroke else None,
                          paint["stroke-width"] if stroke else None)
         if key not in self._shared:
-            parts = ([paint["fill"]] if fill else []) + ([f"obrys {paint['stroke']}"] if stroke else [])
+            parts = ([_label(paint["fill"], fill_alpha)] if fill else []) + (
+                [f"obrys {_label(paint['stroke'], stroke_alpha)}"] if stroke else [])
             self._shared[key] = self.tree.add(name if unique else ", ".join(parts), self.tree.root,
                                               fill=fill, stroke=stroke)
         return self._shared[key]
@@ -195,6 +225,7 @@ class SvgSource:
                 continue
             node = self._leaf(base, parent, paint, fill, stroke, id(child) if tag in ("use", "image") else None)
             self._order.append((node.fill_id, node.stroke_id))  # pořadí kreslených prvků
+            self._nonempty.add(self._top_of.get(id(child)))
             node.image = node.image or tag in ("use", "image")
             _clean(child, {"fill": _hex(node.fill_id), "stroke": _hex(node.stroke_id),
                            "fill-opacity": "1", "stroke-opacity": "1"})
@@ -212,7 +243,7 @@ class SvgSource:
                f'viewBox="{region}" preserveAspectRatio="none">')
         svg = text[:root.start()] + tag + text[root.end():]
         png = resvg_py.svg_to_bytes(svg_string=svg, shape_rendering="crisp_edges",
-                                    text_rendering="optimize_speed")
+                                    text_rendering="optimize_speed", resources_dir=self.dir)
         return np.array(Image.open(io.BytesIO(bytes(png))).convert("RGBA"))
 
     def render(self, width, total_height, y0, y1):
@@ -234,7 +265,7 @@ class SvgSource:
         count = len(self.tree.leaves)
         rgba = self._draw(self.text, width, height, 0, height)
         stack, self._active = [], []
-        for index in range(len(self._members)):
+        for index in self._used:
             labels = self.render_labels(width, height, 0, height, 0, None, self._layer_text(index), count)
             if (labels >= 0).any():  # prázdné vrstvy se vynechají
                 stack.append(labels)

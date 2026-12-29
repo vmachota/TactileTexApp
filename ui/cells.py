@@ -1,12 +1,12 @@
 """Společné buňky tabulky skupin a správce stylů."""
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QValidator
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QPushButton,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QSpinBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QPushButton,
                                QWidget)
 
-OPERATIONS = [("Viditelná", "visible"), ("Přičíst", "add"), ("Odečíst", "subtract")]
+OPERATIONS = [("Základ", "base"), ("Přičíst", "add"), ("Odečíst", "subtract"), ("Ignorovat", "ignore")]
 COLUMNS = [("Operace", "operation"), ("Výška výplně (mm)", "height_mm"), ("Výška obrysu (mm)", "stroke_height_mm"),
            ("Textura", "texture_path"), ("Výška textury (mm)", "texture_height_mm"),
            ("Šířka vzoru (mm)", "pattern_size_mm"), ("Natočení (°)", "angle"),
@@ -18,7 +18,33 @@ TINT = {"own": "", "style": "color: #5aa0ff;"}  # vlastní = normálně, ze styl
 GRAY = "color: gray;"
 
 
-class ValueSpin(QDoubleSpinBox):
+class NoWheel:
+    """Kolečko myši mění hodnotu jen v rozkliknutém poli; jinak se posouvá okolní seznam."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, event):
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
+class Combo(NoWheel, QComboBox):
+    pass
+
+
+class Spin(NoWheel, QSpinBox):
+    pass
+
+
+class DoubleSpin(NoWheel, QDoubleSpinBox):
+    pass
+
+
+class ValueSpin(NoWheel, QDoubleSpinBox):
     """Číselné pole, které jde vyprázdnit; signál cleared = smazání hodnoty."""
     cleared = Signal()
 
@@ -54,11 +80,11 @@ def make_cell(parent, key, on_change, on_clear=None):
             widget.setToolTip("Smazáním hodnoty se převezme od nadřazené skupiny")
         return widget, widget
     if key == "operation":
-        widget = QComboBox()
+        widget = Combo()
         for text, data in OPERATIONS:
             widget.addItem(text, data)
-        widget.setToolTip("Viditelná = základ podle viditelného prvku, přičíst / odečíst = k základu "
-                          "se přičte / odečte výška (výsledek nejméně 0)")
+        widget.setToolTip("Základ = výška podle zvoleného režimu základu, přičíst / odečíst = k základu se "
+                          "přičte / odečte výška (výsledek nejméně 0), ignorovat = prvek se nepočítá")
         widget.currentIndexChanged.connect(lambda i: on_change(widget.itemData(i)))
         return widget, widget
     if key in CHECKS:

@@ -10,7 +10,7 @@ from . import depthmap
 STRIP_PIXELS = 12_000_000
 
 
-def export(svg, styles, width_mm, dpi, base, progress):
+def export(svg, styles, width_mm, dpi, base, progress, base_mode="visible"):
     """Uloží barevný obrázek a 16bit depthmapu. Vrací cesty, nebo None při zrušení."""
     W = max(1, round(width_mm / 25.4 * dpi))
     H = max(1, round(W * svg.height_mm / svg.width_mm))
@@ -30,7 +30,7 @@ def export(svg, styles, width_mm, dpi, base, progress):
                     return
                 y1 = min(H, y0 + rows)
                 rgba, labels = svg.strip(W, H, y0, y1)
-                strip = depthmap.build(labels, styles, px_per_mm, y_offset=y0)
+                strip = depthmap.build(labels, styles, px_per_mm, y_offset=y0, base_mode=base_mode)
                 heights[y0:y1] = strip
                 state["max"] = max(state["max"], float(strip.max()))
                 yield from rgba.reshape(y1 - y0, -1)
