@@ -115,10 +115,22 @@ class MainWindow(QMainWindow):
         self.base_mode.addItem("Viditelný prvek", "visible")
         self.base_mode.addItem("Nejvyšší výška", "highest")
         self.base_mode.setToolTip("Jak se určí základ výšky tam, kde se překrývá víc prvků se základem")
+        self.edit_buttons = []
+        for text, tip, action in (
+                ("Seskupit", "Vybrané řádky vloží do nové skupiny", lambda: self.table.group_selected()),
+                ("Rozpustit", "Vybranou skupinu zruší, její obsah zůstane", lambda: self.table.dissolve_selected()),
+                ("Nahoru", "Posune vybrané řádky o řádek výš", lambda: self.table.move_selected(1)),
+                ("Dolů", "Posune vybrané řádky o řádek níž", lambda: self.table.move_selected(-1)),
+                ("Přesunout do…", "Přesune vybrané řádky do jiné skupiny", lambda: self.table.move_selected_into())):
+            button = QPushButton(text)
+            button.setToolTip(tip + ". Jde jen o třídění, výška se tím nemění.")
+            button.clicked.connect(lambda _=False, a=action: a())
+            self.edit_buttons.append(button)
         self.bottom_mode.addItems(["Skupiny", "Styly"])
         vertical = QSplitter(Qt.Vertical)
         vertical.addWidget(previews)
-        vertical.addWidget(self.panel(self.bottom_stack, self.bottom_mode, QLabel("Základ výšky"), self.base_mode))
+        vertical.addWidget(self.panel(self.bottom_stack, self.bottom_mode, QLabel("Základ výšky"), self.base_mode,
+                                              *self.edit_buttons))
         vertical.setSizes([520, 230])
 
         self.build_button = QPushButton("Vytvořit depthmapu")
@@ -149,7 +161,7 @@ class MainWindow(QMainWindow):
         self.side.currentIndexChanged.connect(self.size_changed)
         self.size.valueChanged.connect(self.size_changed)
         self.view_mode.currentIndexChanged.connect(lambda: self.update_image())
-        self.table.itemSelectionChanged.connect(self.update_image)
+        self.table.itemSelectionChanged.connect(self.selection_changed)
         self.table.changed.connect(self.invalidate)
         self.bottom_mode.currentIndexChanged.connect(self.bottom_stack.setCurrentIndex)
         self.base_mode.currentIndexChanged.connect(lambda: self.invalidate())
@@ -323,10 +335,10 @@ class MainWindow(QMainWindow):
         if version != self.version:  # mezitím se změnilo nastavení, dopočítá se znovu
             return
         try:
-            rgba, labels, heights = future.result()
+            rgba, labels, heights, stack = future.result()
         except Exception:  # detail je jen doplněk, chyba se nehlásí
             return
-        self.detail = (rgba, labels, heights, *region)
+        self.detail = (rgba, labels, heights, stack, *region)
         self.show_detail_layers()
 
     def clear_detail(self):
@@ -340,11 +352,10 @@ class MainWindow(QMainWindow):
             self.image_view.clear_detail()
             self.depth_view.clear_detail()
             return
-        rgba, labels, heights, x0, y0, sx, sy = self.detail
+        rgba, labels, heights, stack, x0, y0, sx, sy = self.detail
         self.image_view.show_detail(self.compose(rgba, labels), x0, y0, sx, sy)
         if heights is not None and self.heights is not None and self.max_height > 0:
-            gray = np.clip(heights / self.max_height * 255, 0, 255).astype(np.uint8)
-            self.depth_view.show_detail(gray, x0, y0, sx, sy)
+            self.depth_view.show_detail(self.depth_image(heights, stack if stack else [labels]), x0, y0, sx, sy)
         else:
             self.depth_view.clear_detail()
 
@@ -358,8 +369,9 @@ class MainWindow(QMainWindow):
         self.schedule()
 
     def update_buttons(self):
-        self.kmeans_button.setEnabled(self.kind == "raster")
-        self.shapes_button.setEnabled(self.kind == "raster")
+        image = self.svg is not None and self.svg.mode != "colors" and self.selected_image() is not None
+        self.kmeans_button.setEnabled(self.kind == "raster" or image)  # u SVG pro vybraný obrázek
+        self.shapes_button.setEnabled(self.kind == "raster" or image)
         self.elements_button.setEnabled(self.kind == "svg")
         self.appearance_button.setEnabled(self.kind == "svg")
         self.colors_button.setEnabled(self.kind == "svg")
@@ -450,6 +462,7 @@ class MainWindow(QMainWindow):
         rasters = self.run_import(svg, *dialog.work_size())
         if rasters is None:
             return
+        self.report_images(svg, rasters)
         self._loading = True
         try:
             self.source, self.svg, self.path, self.rgba = RasterSource(rasters[0]), svg, path, None
@@ -513,7 +526,11 @@ class MainWindow(QMainWindow):
 
     def groups_kmeans(self):
         dialog = KMeansDialog(self)
-        if dialog.exec() and self.confirm_reset():
+        if not dialog.exec():
+            return
+        if self.svg:
+            self.classify_image(lambda crop: classify.classify(crop, dialog.count()))
+        elif self.confirm_reset():
             with self.busy():
                 self.apply_raster_groups(*classify.classify(self.source.rgba, dialog.count()))
 
@@ -522,9 +539,88 @@ class MainWindow(QMainWindow):
         accepted = dialog.exec()
         self.edge_mask = None  # po zavření dialogu zmizí náhled hran
         self.update_image()
-        if accepted and self.confirm_reset():
+        if not accepted:
+            return
+        if self.svg:
+            self.classify_image(lambda crop: trace.classify_regions(crop, **dialog.params()))
+        elif self.confirm_reset():
             with self.busy():
                 self.apply_raster_groups(*trace.classify_regions(self.source.rgba, **dialog.params()))
+
+    def selected_image(self):
+        """Vybraný obrázek v SVG (jediný vybraný řádek, který je vložený obrázek) nebo None."""
+        nodes = self.table.selected_nodes()
+        return nodes[0] if len(nodes) == 1 and nodes[0].image else None
+
+    def classify_image(self, method):
+        """Rozdělí vybraný obrázek v SVG do skupin; skupiny vzniknou pod jeho řádkem."""
+        node = self.selected_image()
+        if node is None:
+            return
+        ids = [node.fill_id] + [i for child in node.children for i in child.ids()]
+        mask = np.zeros(self.source.rgba.shape[:2], bool)
+        for layer in self.source.stack:
+            mask |= np.isin(layer, ids)
+        if not mask.any():
+            QMessageBox.information(self, "Obrázek", "Obrázek není vidět, nelze ho rozdělit.")
+            return
+        rows, columns = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
+        y0, y1, x0, x1 = rows[0], rows[-1] + 1, columns[0], columns[-1] + 1
+        crop = self.source.rgba[y0:y1, x0:x1].copy()
+        crop[~mask[y0:y1, x0:x1], 3] = 0  # mimo obrázek se neklasifikuje
+        with self.busy():
+            sub, colors = method(crop)
+            tree = self.svg.tree
+            node.children = []  # dřívější skupiny obrázku zanikají (jejich čísla zůstanou nepoužitá)
+            first = len(tree.leaves)
+            for i in range(len(colors)):
+                tree.add(f"Skupina {i + 1}", node, fill=True)
+            new = np.where(sub >= 0, sub + first, node.fill_id)
+            labels = self.source.labels
+            for array in [labels, *self.source.stack]:
+                region = array[y0:y1, x0:x1]
+                inside = np.isin(region, ids)
+                region[inside] = new[inside]
+            self.svg.classified = True
+            self.apply_raster_groups(labels, list(self.colors) + list(colors), tree, self.source.stack)
+
+    def depth_image(self, heights, layers):
+        """Depthmapa ve šedi; vybrané skupiny jsou zvýrazněné (i když je zakrývá jiná vrstva)."""
+        gray = np.clip(heights / self.max_height * 255, 0, 255).astype(np.uint8) if self.max_height > 0 \
+            else np.zeros(heights.shape, np.uint8)
+        selected = list(self.table.selected_leaf_ids())
+        if not selected or not layers:
+            return gray
+        mask = np.zeros(gray.shape, bool)
+        for layer in layers:
+            mask |= np.isin(layer, selected)
+        out = np.dstack([gray, gray, gray, np.full_like(gray, 255)])
+        out[mask, :3] = (out[mask, :3] * 0.5 + np.array([255, 0, 255]) * 0.5).astype(np.uint8)
+        return out
+
+    def show_depth(self, fit=False):
+        if self.heights is None:
+            return
+        layers = self.stack if self.stack else [self.labels]
+        self.depth_view.show_array(self.depth_image(self.heights, layers), self.export_size(), fit)
+        self.show_detail_layers()
+
+    def selection_changed(self):
+        self.update_image()
+        self.show_depth()
+        self.update_buttons()
+
+    def report_images(self, svg, rasters):
+        """Upozorní na obrázky, které se nepodařilo vykreslit nebo najít."""
+        problems = [f"{name} ({href or 'vložený obrázek'})" for name, href in svg.broken_images(*rasters)]
+        if problems or svg.missing_images:
+            text = ""
+            if problems:
+                text += "Tyto obrázky se nepodařilo vykreslit:\n" + "\n".join(problems) + "\n\n"
+            if svg.missing_images:
+                text += "Nenalezené soubory:\n" + "\n".join(svg.missing_images) + "\n\n"
+            QMessageBox.information(self, "Obrázky v SVG", text + "Podporované jsou PNG, JPEG, GIF a WebP, "
+                                    "vložené do SVG nebo uložené vedle něj.")
 
     def preview_edges(self, threshold, smooth, show):
         """Hranové pixely v náhledu při nastavování prahu."""
@@ -590,12 +686,10 @@ class MainWindow(QMainWindow):
         with self.busy():
             self.heights = future.result()
             max_mm = float(self.heights.max())
-            gray = self.heights / max_mm * 255 if max_mm > 0 else self.heights
             self.max_height = max_mm
-            self.depth_view.show_array(gray.astype(np.uint8), self.export_size(), self.fit_depth)
+            self.show_depth(self.fit_depth)
             self.fit_depth = False
             self.sync_views(self.image_view, self.depth_view)
-            self.show_detail_layers()
             self.detail_timer.start()
             self.view3d.set_data(self.heights, self.rgba, self.width_mm())
             text = f"V eufyMake nastavte výšku {max_mm:.2f} mm."
@@ -627,6 +721,10 @@ class MainWindow(QMainWindow):
         width = self.width_mm()
         w, h = self.export_size()
         dpi = w / width * 25.4
+        source = self.export_source()
+        if source is self.svg and self.svg.classified:
+            QMessageBox.information(self, "Export z vektoru", "Rozdělení obrázků do skupin se při exportu z vektoru "
+                                    "po pruzích nepoužije, obrázek se bere jako jeden prvek.")
         if w * h > 50_000_000 and QMessageBox.question(
                 self, "Velký export",
                 f"Výstup bude mít {w * h / 1e6:.0f} mil. bodů a bude chvíli trvat. "
@@ -642,7 +740,7 @@ class MainWindow(QMainWindow):
             return not dialog.wasCanceled()
 
         try:
-            return export_svg.export(self.export_source(), self.table.styles(), width, dpi, name, progress,
+            return export_svg.export(source, self.table.styles(), width, dpi, name, progress,
                                      self.base_mode.currentData())
         finally:
             dialog.close()

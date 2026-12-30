@@ -1,8 +1,10 @@
 """SVG jako vektorový zdroj: strom prvků, vykreslení barev a identifikátorů prvků."""
+import base64
 import io
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import unquote
 
 import numpy as np
 import resvg_py
@@ -11,6 +13,7 @@ from PIL import Image, ImageColor
 from .styles import StyleTree
 
 SVG, SERIF = "http://www.w3.org/2000/svg", "http://www.serif.com/"
+XLINK = "http://www.w3.org/1999/xlink"
 for _prefix, _uri in (("", SVG), ("xlink", "http://www.w3.org/1999/xlink"), ("serif", SERIF)):
     ET.register_namespace(_prefix, _uri)
 
@@ -96,14 +99,56 @@ def _pack(rgb):
     return (rgb[..., 0].astype(np.uint32) << 16) | (rgb[..., 1].astype(np.uint32) << 8) | rgb[..., 2]
 
 
+IMAGE_TAG = re.compile(r"<image\b[^>]*>", re.S)
+HREF = re.compile(r"""((?:xlink:)?href)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+        ".webp": "image/webp", ".svg": "image/svg+xml"}
+
+
+def _find_file(href, directory):
+    """Soubor z odkazu na obrázek: relativní i absolutní cesta, file:///, %20, zpětná lomítka."""
+    path = unquote(href.strip().replace("\\", "/"))
+    if path.lower().startswith("file:"):
+        path = re.sub(r"^file:/{0,3}", "", path, flags=re.I)
+        if not re.match(r"[A-Za-z]:", path):
+            path = "/" + path
+    candidates = [Path(path), Path(directory) / path, Path(directory) / Path(path).name]
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def _inline_images(text, directory):
+    """Odkazy na soubory s obrázky nahradí vloženými daty (prohlížeče zvládnou víc zápisů odkazů
+    než vykreslovač). Vrací (nový text, seznam nenalezených odkazů)."""
+    missing = []
+
+    def fix(match):
+        tag = match.group()
+        found = HREF.search(tag)
+        if not found:
+            return tag
+        href = found.group(2) if found.group(2) is not None else found.group(3)
+        if href.strip().lower().startswith("data:"):
+            return tag
+        path = _find_file(href, directory)
+        if path is None:
+            missing.append(href[:80])
+            return tag
+        data = base64.b64encode(path.read_bytes()).decode()
+        mime = MIME.get(path.suffix.lower(), "application/octet-stream")
+        return tag[:found.start()] + f'{found.group(1)}="data:{mime};base64,{data}"' + tag[found.end():]
+
+    return IMAGE_TAG.sub(fix, text), missing
+
+
 def _hex(leaf_id):
     return "none" if leaf_id is None else "#%06x" % (leaf_id + 1)  # 0 = žádný prvek
 
 
 class SvgSource:
     def __init__(self, path):
-        self.text = Path(path).read_text(encoding="utf-8-sig")
         self.dir = str(Path(path).resolve().parent)  # odtud se načítají obrázky odkazované souborem
+        self.text, self.missing_images = _inline_images(Path(path).read_text(encoding="utf-8-sig"), self.dir)
+        self.classified = False  # některý obrázek je rozdělený do skupin
         root = ROOT.search(self.text)
         if not root:
             raise ValueError("Soubor není platné SVG.")
@@ -198,6 +243,7 @@ class SvgSource:
                 continue
             tag = _local(child.tag)
             paint = _paint(child, inherited)
+            href = ""
             base = child.get(f"{{{SERIF}}}id") or child.get("id") or NAMES.get(tag, tag.capitalize())
             if tag in ("g", "a"):
                 _clean(child)
@@ -212,6 +258,7 @@ class SvgSource:
             if tag in ("use", "image"):  # vložený obrázek = jedna plocha
                 if not (child.get("width") and child.get("height")):
                     continue
+                href = child.get(f"{{{XLINK}}}href") or child.get("href") or ""
                 child.tag = f"{{{SVG}}}rect"
                 for key in [k for k in child.attrib if k.endswith("href")]:
                     del child.attrib[key]
@@ -227,6 +274,8 @@ class SvgSource:
             self._order.append((node.fill_id, node.stroke_id))  # pořadí kreslených prvků
             self._nonempty.add(self._top_of.get(id(child)))
             node.image = node.image or tag in ("use", "image")
+            if tag in ("use", "image"):
+                node.href = href[:80]
             _clean(child, {"fill": _hex(node.fill_id), "stroke": _hex(node.stroke_id),
                            "fill-opacity": "1", "stroke-opacity": "1"})
 
@@ -278,6 +327,18 @@ class SvgSource:
         return [self.render_labels(width, total_height, y0, y1, 0, None, self._layer_text(i), count)
                 for i in self._active]
 
+    def broken_images(self, rgba, stack):
+        """Obrázky, které se nevykreslily (na jejich ploše nic není vidět): [(název, začátek odkazu)]."""
+        broken = []
+        for i in self.image_ids():
+            mask = np.zeros(rgba.shape[:2], bool)
+            for layer in stack:
+                mask |= layer == i
+            if mask.any() and rgba[..., 3][mask].max() == 0:
+                node = self.tree.leaves[i][0]
+                broken.append((node.name, node.href))
+        return broken
+
     def image_ids(self):
         """Čísla skupin, které jsou vložené obrázky."""
         return [i for i, (node, _) in enumerate(self.tree.leaves) if node.image]
@@ -299,6 +360,9 @@ class SvgSource:
         """Skupiny pro zvolený způsob ("elements", "appearance", "colors") z hotových rastrů vrstev,
         bez dalšího vykreslování. Vrací (skupiny podle viditelného prvku, typická barva skupin, vrstvy)."""
         self.mode = mode
+        if mode != "colors":  # strom se postaví znovu, ruční úpravy a rozdělené obrázky zanikají
+            self._built.pop(mode, None)
+            self.classified = False
         if mode == "colors":
             layers = [self._palette_groups(rgba)]
         elif mode == "appearance":

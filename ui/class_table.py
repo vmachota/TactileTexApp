@@ -3,11 +3,11 @@ from collections import Counter
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QComboBox, QHeaderView, QTreeWidget, QTreeWidgetItem
+from PySide6.QtWidgets import QHeaderView, QInputDialog, QTreeWidget, QTreeWidgetItem
 
 from core.styles import KEYS
 
-from .cells import CHECKS, COLUMNS, SPINS, make_cell, show_value
+from .cells import CHECKS, COLUMNS, SPINS, Combo, make_cell, show_value
 from .group_dialogs import NewStyleDialog
 
 DEFAULT_TIPS = {key: "Smazáním hodnoty se převezme od nadřazené skupiny" for key in SPINS}
@@ -29,6 +29,7 @@ class ClassTable(QTreeWidget):
         self.itemChanged.connect(self._renamed)
 
     def set_tree(self, tree, colors=()):
+        self._colors = colors
         self._building = True
         self.clear()
         self.rows, self.tree = [], tree
@@ -42,6 +43,66 @@ class ClassTable(QTreeWidget):
 
     def styles(self):
         return self.tree.styles() if self.tree else []
+
+    def selected_nodes(self):
+        """Vybrané uzly bez těch, jejichž nadřazená skupina je také vybraná, v pořadí stromu."""
+        if self.tree is None:
+            return []
+        chosen = [node for node, item, *_ in self.rows if item.isSelected()]
+        order = {id(node): i for i, node in enumerate(self.tree.root.walk())}
+        top = [n for n in chosen if not any(m is not n and n.parent.inside(m) for m in chosen)]
+        return sorted(top, key=lambda n: order[id(n)])
+
+    def _edited(self, select=()):
+        """Po změně struktury se tabulka postaví znovu; id skupin pixelů zůstávají stejná."""
+        self.set_tree(self.tree, self._colors)
+        for node, item, *_ in self.rows:
+            item.setSelected(any(node is chosen for chosen in select))
+        self.changed.emit()
+
+    def group_selected(self):
+        nodes = self.selected_nodes()
+        if nodes:
+            self._edited([self.tree.group(nodes)])
+
+    def dissolve_selected(self):
+        groups = [n for n in self.selected_nodes() if n.children and n.fill_id is None and n.stroke_id is None]
+        moved = [child for group in groups for child in group.children]
+        for group in groups:
+            self.tree.dissolve(group)
+        if groups:
+            self._edited(moved)
+
+    def move_selected(self, direction):
+        """direction +1 = o řádek výš (nahoře je horní vrstva), -1 = níž."""
+        nodes = self.selected_nodes()
+        for node in (reversed(nodes) if direction > 0 else nodes):
+            self.tree.move_sibling(node, direction)
+        if nodes:
+            self._edited(nodes)
+
+    def move_selected_into(self):
+        nodes = self.selected_nodes()
+        if not nodes:
+            return
+        targets = [(self.tree.root, "(nejvyšší úroveň)")]
+
+        def collect(parent, depth):
+            for child in reversed(parent.children):
+                is_group = child.children or (child.fill_id is None and child.stroke_id is None)
+                if is_group and not any(child.inside(moved) for moved in nodes):
+                    targets.append((child, "    " * depth + child.name))
+                collect(child, depth + 1)
+
+        collect(self.tree.root, 1)
+        labels = [label for _, label in targets]
+        label, accepted = QInputDialog.getItem(self, "Přesunout do skupiny", "Cílová skupina", labels, 0, False)
+        if accepted:
+            target = targets[labels.index(label)][0]
+            for node in nodes:
+                node.detach()
+                node.attach(target)
+            self._edited(nodes)
 
     def selected_leaf_ids(self):
         ids = set()
@@ -65,7 +126,7 @@ class ClassTable(QTreeWidget):
                 color = QColor(*map(int, colors[color_id]))
                 item.setBackground(0, color)
                 item.setForeground(0, QColor("black" if color.lightness() > 127 else "white"))
-            combo = QComboBox()
+            combo = Combo()
             combo.currentIndexChanged.connect(lambda i, n=child: self._assign(n, i))
             self.setItemWidget(item, 1, combo)
             widgets = {}
@@ -117,15 +178,6 @@ class ClassTable(QTreeWidget):
         self.refresh()
         self.changed.emit()
 
-    @staticmethod
-    def _applies(node, key):
-        """Skupina nastavuje vše, prvek jen to, co má (výplň nebo obrys)."""
-        if node.children:
-            return True
-        if key == "operation":
-            return node.fill_id is not None or node.stroke_id is not None
-        return (node.stroke_id if key in ("stroke_height_mm", "stroke_texture") else node.fill_id) is not None
-
     def refresh(self):
         """Zobrazí efektivní hodnoty a seznam stylů."""
         styles = self.library.styles
@@ -140,7 +192,7 @@ class ClassTable(QTreeWidget):
             combo.blockSignals(False)
             for key, widget in widgets.items():
                 value, source = node.get(key)
-                show_value(key, widget, value, source, self._applies(node, key))
+                show_value(key, widget, value, source)
                 if key != "texture_path":
                     widget.setToolTip(
                         f"Změní styl „{node.style_ref.name}“ u všech, kdo ho používají "

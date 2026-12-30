@@ -22,6 +22,7 @@ class Node:
         self.fill_id = self.stroke_id = None
         self.style_ref = None  # přiřazený styl ze správce stylů
         self.image = False     # vložený obrázek
+        self.href = ""         # u obrázku začátek odkazu
         self.children, self.own = [], {}  # own = hodnoty nastavené přímo na tomto uzlu
         if parent:
             parent.children.append(self)
@@ -55,6 +56,22 @@ class Node:
             return ClassStyle(height_mm=height, operation=operation)
         return ClassStyle(**{key: self.get(key)[0] for key in FILL_KEYS}, operation=operation)
 
+    def detach(self):
+        self.parent.children.remove(self)
+
+    def attach(self, parent, index=None):
+        parent.children.insert(len(parent.children) if index is None else index, self)
+        self.parent = parent
+
+    def inside(self, other):
+        """Je tento uzel uzlem other, nebo leží pod ním?"""
+        node = self
+        while node:
+            if node is other:
+                return True
+            node = node.parent
+        return False
+
     def ids(self):
         """Čísla skupin pixelů v tomto uzlu a pod ním."""
         for value in (self.fill_id, self.stroke_id):
@@ -81,6 +98,37 @@ class StyleTree:
                 setattr(node, kind + "_id", len(self.leaves))
                 self.leaves.append((node, kind))
         return node
+
+    @staticmethod
+    def group(nodes, name="Nová skupina"):
+        """Vloží uzly do nové skupiny na místo prvního z nich. Čísla skupin pixelů se nemění."""
+        parent = nodes[0].parent
+        index = parent.children.index(nodes[0])
+        group = Node(name)
+        for node in nodes:
+            node.detach()
+        group.attach(parent, index)
+        for node in nodes:
+            node.attach(group)
+        return group
+
+    @staticmethod
+    def dissolve(node):
+        """Rozpustí skupinu: její obsah přejde na její místo v nadřazené skupině."""
+        parent, index, children = node.parent, node.parent.children.index(node), list(node.children)
+        node.detach()
+        for child in children:
+            child.detach()
+        for offset, child in enumerate(children):
+            child.attach(parent, index + offset)
+
+    @staticmethod
+    def move_sibling(node, direction):
+        """Posune uzel mezi sourozenci (v seznamu je horní vrstva poslední, proto +1 = o řádek výš)."""
+        siblings = node.parent.children
+        i, j = siblings.index(node), siblings.index(node) + direction
+        if 0 <= j < len(siblings):
+            siblings[i], siblings[j] = siblings[j], siblings[i]
 
     def styles(self):
         """Efektivní styl každé skupiny pixelů, indexovaný číslem v mřížce."""

@@ -10,37 +10,40 @@
 - [x] „Velikost vzoru“ přejmenovat na „Šířka vzoru“
 
 ## Repozitář
-- [ ] Přidat `.gitignore`, odstranit `__pycache__`
-- [ ] Přidat `CLAUDE.md` s popisem projektu a pravidly
+- [x] Přidat `.gitignore`, odstranit `__pycache__`
 
 ## Projekty a ovládání
-- [ ] Ukládání a otevírání projektů (obrázek, textury, klasifikace, nastavení)
-- [ ] Ruční úpravy (spíše přepsání atributu), uložené odděleně od přepočtu
-- [ ] Popup s průběhem při načítání velkých souborů a při exportu (u SVG hotový, zrušení importu zatím nejde)
-- [ ] Paměť při velkých rastrech: odhad náročnosti v dialogu importu, srozumitelná zpráva při nedostatku paměti, kontrola volné paměti, klasifikace po pruzích, případně nižší pracovní rastr
-- [ ] Úpravy rozhraní: přesunout nastavení kvality a další prvky mimo horní lištu (někdy se na UI podíváme)
+- [ ] Ukládání a načítání projektu
+- [ ] Manuální editace skupin
+- [ ] Popupy při delších operacích
+- [ ] Optimalizace použití paměti
+- [ ] Zprovoznění images v svg včetně klasifikace
+- [ ] Práce s několika vrstvami, stromová struktura skupin => navazuje na images v klasifikaci
+- [ ] Redesign UI na základě nových funkcí => navazuje na více vrstev
+- [ ] Přidání filtrů na depthmapu (mean, median, modal,... zachování hran přes rotační nebo kombinaci)
 
-## Klasifikace rastrů
-- [ ] Pixely na rozhraní skupin řešit podle prostorového uspořádání (nová metoda Tvary podle pixelů, ověřit na vzorcích)
-- [ ] Čištění drobných plošek
+## Klasifikace
+- [x] Pixely na rozhraní skupin řešit podle prostorového uspořádání (nová metoda Tvary podle pixelů, ověřit na vzorcích)
+- [x] Čištění drobných plošek
 - [ ] Kapátko na vzorové barvy v 2D náhledu
-- [ ] Slučování a dělení skupin, oprava štětcem
+- [ ] Operace se skupinami
 
 ## Textury
 - [ ] Vlastní knihovna textur (SVG, PNG) a import dalších
-- [ ] Textury s plynulou změnou výšky (vyzkoušet)
+- [x] Textury s plynulou změnou výšky (vyzkoušet)
+- [ ] Procedurální textury => patterny jako v qgisu
 
-## Vektory a geodata
-- [x] Import SVG (první verze), PDF zatím ne
-- [ ] Klasifikace rastru uvnitř SVG (např. vložený obrázek) jako podstrom
+## Vektory
+- [x] Import SVG (první verze)
+- [ ] Import PDF (optional)
 - [ ] Jednotky a dpi u SVG bez pevné velikosti (px při 300 dpi z Affinity)
-- [ ] CSS třídy, masky, vzory a filtry v SVG
-- [ ] Rychlost exportu SVG (SVG se načítá v každém pruhu a vykresluje dvakrát)
-- [ ] Import SHP, GeoPackage, GeoJSON se správnými souřadnicovými systémy
-- [ ] Styly podle barvy, vrstvy nebo atributu
+- [ ] Advanced stylování z SVG
+- [x] Styly podle barvy, vrstvy nebo atributu
 - [ ] Linie a body: šířka, profil, symbol, mezera kolem, vzor ve směru linie
-- [ ] Pořadí a skládání vrstev (nahradit, přičíst, vyšší vyhrává)
-- [ ] Přemapování skutečných výšek (atributy, DEM) na výšky tisku
+
+## Geodata
+- [ ] Import SHP, GeoPackage, GeoJSON se správnými souřadnicovými systémy
+
 
 ## Plugin do QGISu
 - [ ] Export balíčku: geometrie, atributy, stálá ID, symbologie, SVG symboly
