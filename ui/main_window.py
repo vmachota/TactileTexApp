@@ -506,10 +506,10 @@ class MainWindow(QMainWindow):
     def svg_rasters(svg, width, height):
         return svg.rasters(width, height)
 
-    def apply_raster_groups(self, labels, colors, tree=None, stack=None):
+    def apply_raster_groups(self, labels, colors, tree=None, stack=None, lookup=None, zrank=None):
         """Skupiny z klasifikace v plném rozlišení; náhled je z nich odvozený."""
         self.source.set_labels(labels)
-        self.source.set_stack(stack)
+        self.source.set_stack(stack, lookup, zrank)
         width, height = self.overview_size()
         self.stack = self.source.stack_region(width, height, 0, 0, width, height)
         overview = self.source.region(width, height, 0, 0, width, height, True)[1]
@@ -557,32 +557,44 @@ class MainWindow(QMainWindow):
         node = self.selected_image()
         if node is None:
             return
-        ids = [node.fill_id] + [i for child in node.children for i in child.ids()]
-        mask = np.zeros(self.source.rgba.shape[:2], bool)
-        for layer in self.source.stack:
-            mask |= np.isin(layer, ids)
+        source = self.source
+        groups = [node.fill_id] + [i for child in node.children for i in child.ids()]
+        elements = np.flatnonzero(np.isin(source.lookup, groups))  # čísla prvků, které patří obrázku
+        image_element = int(np.flatnonzero(source.lookup == node.fill_id)[0])
+        mask = np.zeros(source.rgba.shape[:2], bool)
+        for layer in source.stack:
+            mask |= np.isin(layer, elements)
         if not mask.any():
             QMessageBox.information(self, "Obrázek", "Obrázek není vidět, nelze ho rozdělit.")
             return
         rows, columns = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
         y0, y1, x0, x1 = rows[0], rows[-1] + 1, columns[0], columns[-1] + 1
-        crop = self.source.rgba[y0:y1, x0:x1].copy()
+        crop = source.rgba[y0:y1, x0:x1].copy()
         crop[~mask[y0:y1, x0:x1], 3] = 0  # mimo obrázek se neklasifikuje
         with self.busy():
             sub, colors = method(crop)
             tree = self.svg.tree
             node.children = []  # dřívější skupiny obrázku zanikají (jejich čísla zůstanou nepoužitá)
-            first = len(tree.leaves)
+            first_group = len(tree.leaves)
             for i in range(len(colors)):
                 tree.add(f"Skupina {i + 1}", node, fill=True)
-            new = np.where(sub >= 0, sub + first, node.fill_id)
-            labels = self.source.labels
-            for array in [labels, *self.source.stack]:
-                region = array[y0:y1, x0:x1]
-                inside = np.isin(region, ids)
-                region[inside] = new[inside]
+            first_element = source.add_elements(np.arange(first_group, first_group + len(colors)),
+                                                int(source.zrank[image_element]))
+            new_element = np.where(sub >= 0, sub + first_element, image_element)
+            new_group = np.where(sub >= 0, sub + first_group, node.fill_id)
+            stack = source.stack
+            for k, layer in enumerate(stack):  # původní rastry z importu se nemění, upravený se zkopíruje
+                inside = np.isin(layer[y0:y1, x0:x1], elements)
+                if inside.any():
+                    layer = layer.copy()
+                    layer[y0:y1, x0:x1][inside] = new_element[inside]
+                    stack[k] = layer
+            labels = source.labels.copy()
+            inside = np.isin(labels[y0:y1, x0:x1], groups)
+            labels[y0:y1, x0:x1][inside] = new_group[inside]
             self.svg.classified = True
-            self.apply_raster_groups(labels, list(self.colors) + list(colors), tree, self.source.stack)
+            self.apply_raster_groups(labels, list(self.colors) + list(colors), tree, stack,
+                                     source.lookup, source.zrank)
 
     def depth_image(self, heights, layers):
         """Depthmapa ve šedi; vybrané skupiny jsou zvýrazněné (i když je zakrývá jiná vrstva)."""
@@ -592,8 +604,9 @@ class MainWindow(QMainWindow):
         if not selected or not layers:
             return gray
         mask = np.zeros(gray.shape, bool)
+        group_of = self.source.lookup if self.stack else None  # vrstvy obsahují čísla prvků
         for layer in layers:
-            mask |= np.isin(layer, selected)
+            mask |= np.isin(layer if group_of is None else np.append(group_of, -1)[layer], selected)
         out = np.dstack([gray, gray, gray, np.full_like(gray, 255)])
         out[mask, :3] = (out[mask, :3] * 0.5 + np.array([255, 0, 255]) * 0.5).astype(np.uint8)
         return out
@@ -651,7 +664,7 @@ class MainWindow(QMainWindow):
             labels, colors, stack = self.svg.group_labels(mode, self.source.rgba, self.source_ids)
             self.svg.tree.reset_values()  # strom může pocházet z dřívějšího použití
             tree = StyleTree.flat(len(colors)) if mode == "colors" else self.svg.tree
-            self.apply_raster_groups(labels, colors, tree, stack)
+            self.apply_raster_groups(labels, colors, tree, stack, self.svg.lookup, self.svg.zrank)
 
     def groups_elements(self):
         self.groups_svg("elements")
@@ -669,7 +682,8 @@ class MainWindow(QMainWindow):
         self.delay.stop()
         px_per_mm = self.rgba.shape[1] / self.width_mm()
         future = self.executor.submit(depthmap.build, self.stack if self.stack else self.labels,
-                                      self.table.styles(), px_per_mm, 0, 0, self.base_mode.currentData())
+                                      self.table.styles(), px_per_mm, 0, 0, self.base_mode.currentData(),
+                                      self.source.lookup, self.source.zrank)
         self.job = (self.version, future)
         self.result.setText("Počítám…")
         self.poll.start()

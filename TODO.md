@@ -10,40 +10,37 @@
 - [x] „Velikost vzoru“ přejmenovat na „Šířka vzoru“
 
 ## Repozitář
-- [x] Přidat `.gitignore`, odstranit `__pycache__`
+- [ ] Přidat `.gitignore`, odstranit `__pycache__`
+- [ ] Přidat `CLAUDE.md` s popisem projektu a pravidly
 
 ## Projekty a ovládání
-- [ ] Ukládání a načítání projektu
-- [ ] Manuální editace skupin
-- [ ] Popupy při delších operacích
-- [ ] Optimalizace použití paměti
-- [ ] Zprovoznění images v svg včetně klasifikace
-- [ ] Práce s několika vrstvami, stromová struktura skupin => navazuje na images v klasifikaci
-- [ ] Redesign UI na základě nových funkcí => navazuje na více vrstev
-- [ ] Přidání filtrů na depthmapu (mean, median, modal,... zachování hran přes rotační nebo kombinaci)
+- [ ] Ukládání a otevírání projektů (obrázek, textury, klasifikace, nastavení)
+- [ ] Ruční úpravy (spíše přepsání atributu), uložené odděleně od přepočtu
+- [ ] Popup s průběhem při načítání velkých souborů a při exportu (u SVG hotový, zrušení importu zatím nejde)
+- [ ] Paměť při velkých rastrech: odhad náročnosti v dialogu importu, srozumitelná zpráva při nedostatku paměti, kontrola volné paměti, klasifikace po pruzích, případně nižší pracovní rastr
+- [ ] Úpravy rozhraní: přesunout nastavení kvality a další prvky mimo horní lištu (někdy se na UI podíváme)
 
-## Klasifikace
-- [x] Pixely na rozhraní skupin řešit podle prostorového uspořádání (nová metoda Tvary podle pixelů, ověřit na vzorcích)
-- [x] Čištění drobných plošek
+## Klasifikace rastrů
+- [ ] Pixely na rozhraní skupin řešit podle prostorového uspořádání (nová metoda Tvary podle pixelů, ověřit na vzorcích)
+- [ ] Čištění drobných plošek
 - [ ] Kapátko na vzorové barvy v 2D náhledu
-- [ ] Operace se skupinami
+- [ ] Slučování a dělení skupin, oprava štětcem
 
 ## Textury
 - [ ] Vlastní knihovna textur (SVG, PNG) a import dalších
-- [x] Textury s plynulou změnou výšky (vyzkoušet)
-- [ ] Procedurální textury => patterny jako v qgisu
+- [ ] Textury s plynulou změnou výšky (vyzkoušet)
 
-## Vektory
-- [x] Import SVG (první verze)
-- [ ] Import PDF (optional)
+## Vektory a geodata
+- [x] Import SVG (první verze), PDF zatím ne
+- [ ] Klasifikace rastru uvnitř SVG (např. vložený obrázek) jako podstrom
 - [ ] Jednotky a dpi u SVG bez pevné velikosti (px při 300 dpi z Affinity)
-- [ ] Advanced stylování z SVG
-- [x] Styly podle barvy, vrstvy nebo atributu
-- [ ] Linie a body: šířka, profil, symbol, mezera kolem, vzor ve směru linie
-
-## Geodata
+- [ ] CSS třídy, masky, vzory a filtry v SVG
+- [ ] Rychlost exportu SVG (SVG se načítá v každém pruhu a vykresluje dvakrát)
 - [ ] Import SHP, GeoPackage, GeoJSON se správnými souřadnicovými systémy
-
+- [ ] Styly podle barvy, vrstvy nebo atributu
+- [ ] Linie a body: šířka, profil, symbol, mezera kolem, vzor ve směru linie
+- [ ] Pořadí a skládání vrstev (nahradit, přičíst, vyšší vyhrává)
+- [ ] Přemapování skutečných výšek (atributy, DEM) na výšky tisku
 
 ## Plugin do QGISu
 - [ ] Export balíčku: geometrie, atributy, stálá ID, symbologie, SVG symboly
@@ -63,9 +60,12 @@
 - [x] Původ hodnoty v tabulce (vlastní normálně, ze stylu modře, zděděná šedě)
 - [ ] Ukládání knihovny stylů (JSON v uživatelské složce, přenosné cesty textur)
 - [x] Operace Základ / Přičíst / Odečíst / Ignorovat jako součást stylu; základ podle viditelného prvku nebo nejvyšší výšky (globální režim), omezení zdola na 0
-- [ ] Operace: uvnitř jedné vrstvy (skupina na nejvyšší úrovni SVG) platí pro pixel jen horní prvek; úsporné uložení vrstev v paměti
+- [x] Operace: prvky se vykreslují v průchodech podle překrytí obdélníků, žádný prvek nechybí kvůli prvku nad ním
+- [ ] Úsporné uložení rastrů průchodů v paměti (průchodů bývá kolem deseti)
 - [ ] Operace při exportu z vektoru po pruzích: každá vrstva se vykresluje zvlášť (pomalejší)
-- [ ] Ruční seskupení prvků a přejmenování, viditelnost (oko jako v Affinity)
+- [x] Ruční třídění skupin: seskupit, rozpustit, posunout, přesunout do skupiny, přejmenovat (id zůstávají)
+- [ ] Přetahování řádků myší a viditelnost (oko jako v Affinity)
+- [x] Klasifikace vloženého obrázku v SVG (skupiny pod řádkem obrázku); při exportu z vektoru po pruzích se nepoužije
 - [ ] Změna pořadí a přesun prvků do jiné skupiny (přetahování, strom se překreslí z modelu), nová skupina
 - [ ] Vrácení vlastní hodnoty na zděděnou (jiný způsob ovládání než kontextové menu)
 
@@ -90,3 +90,15 @@
 - [ ] Kalibrační tisk, ověření 16 bitů v eufyMake, vzorník textur
 - [ ] Export STL, případně Blender pro složité 3D funkce
 - [ ] Předělat jednotky při nastavení klasifikace na intuitivnější
+
+## TODO BY VRATA
+- [ ] cells.py => nastavit mix/max hodnoty v tabulce
+- [ ] class_table.py => po editaci zůstat na stejném místě v tabulce a nechat otevřené/zavřené grupy, jak byly; povolit DragAndDrop pro pohyb grup a skupin
+- [ ] test
+- [ ] test
+- [ ] test
+- [ ] test
+- [ ] test
+- [ ] test
+- [ ] test
+- [ ] test

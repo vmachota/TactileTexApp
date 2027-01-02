@@ -11,5 +11,6 @@ def render_detail(source, size, region, styles, px_per_mm, with_labels, base_mod
     if labels is not None:
         stack = source.stack_region(width, height, *region)
         heights = depthmap.build(stack if stack else labels, styles, px_per_mm,
-                                 y_offset=region[1], x_offset=region[0], base_mode=base_mode)
+                                 y_offset=region[1], x_offset=region[0], base_mode=base_mode,
+                                 lookup=source.lookup, zrank=source.zrank)
     return rgba, labels, heights, stack

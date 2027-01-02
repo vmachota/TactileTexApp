@@ -9,6 +9,7 @@ from urllib.parse import unquote
 import numpy as np
 import resvg_py
 from PIL import Image, ImageColor
+from svgelements import SVG as SvgDoc
 
 from .styles import StyleTree
 
@@ -140,6 +141,34 @@ def _inline_images(text, directory):
     return IMAGE_TAG.sub(fix, text), missing
 
 
+def _overlap(a, b):
+    return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
+
+
+def _color_passes(boxes):
+    """Rozdělí prvky do průchodů tak, aby se v jednom průchodu žádné dva obdélníky nepřekrývaly.
+    Vrací číslo průchodu každého prvku (v pořadí prvků)."""
+    cells = 48
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    size_x = max((max(b[2] for b in boxes) - x0) / cells, 1e-9)
+    size_y = max((max(b[3] for b in boxes) - y0) / cells, 1e-9)
+    index = lambda value, origin, size: min(cells - 1, max(0, int((value - origin) / size)))
+    grids, result = [], []  # pro každý průchod: buňka -> obdélníky, které do ní zasahují
+    for box in boxes:
+        own = [(i, j) for i in range(index(box[0], x0, size_x), index(box[2], x0, size_x) + 1)
+               for j in range(index(box[1], y0, size_y), index(box[3], y0, size_y) + 1)]
+        for number, grid in enumerate(grids):
+            if not any(_overlap(box, other) for cell in own for other in grid.get(cell, ())):
+                break
+        else:
+            grids.append({})
+            number = len(grids) - 1
+        for cell in own:
+            grids[number].setdefault(cell, []).append(box)
+        result.append(number)
+    return result
+
+
 def _hex(leaf_id):
     return "none" if leaf_id is None else "#%06x" % (leaf_id + 1)  # 0 = žádný prvek
 
@@ -165,7 +194,8 @@ class SvgSource:
         self.height_mm = h or self.viewbox[3] * PX
 
         self._built = {}  # způsob skupin -> (strom stylů, identifikační kopie dokumentu, pořadí prvků)
-        self._layer_cache, self._active = {}, None  # texty vrstev a čísla neprázdných vrstev
+        self._pass_cache, self._pass_of, self._active = {}, None, None  # průchody vykreslování
+        self.lookup = self.zrank = None  # prvek -> skupina a pořadí prvků nad sebou
         self.mode = "elements"  # "elements", "appearance" nebo "colors"
         self.palette = np.zeros((0, 3), np.uint8)
         self._use("elements")
@@ -173,54 +203,62 @@ class SvgSource:
             raise ValueError("V SVG nebyly nalezeny žádné kreslené prvky.")
 
     def _use(self, mode):
-        """Zvolí strom stylů a kopii dokumentu, kde má každá skupina vlastní jednobarevnou
-        identifikační barvu; při prvním použití způsobu skupin je vytvoří."""
+        """Zvolí strom stylů a kopii dokumentu, kde má každý prvek vlastní jednobarevnou identifikační
+        barvu; při prvním použití způsobu skupin je vytvoří."""
         if mode not in self._built:
             root = ET.fromstring(self.text)
             self.tree, self.flat, self._shared, self._order = StyleTree(), mode == "appearance", {}, []
-            self._top_of = {id(el): id(top) for top in root for el in top.iter()}  # prvek -> jeho vrstva
-            self._nonempty = set()  # vrstvy, které obsahují kreslené prvky
+            self._drawables = []
             self._walk(root, self.tree.root, _paint(root, {"fill": "black", "stroke": "none",
-                                                           "stroke-width": "1"}))
-            if mode == "elements":  # vrstvy: skupiny na nejvyšší úrovni a souvislé řady samostatných prvků
-                self._root, self._members = root, self._layer_members(root)
-                self._used = [i for i, group in enumerate(self._members)
-                              if any(id(el) in self._nonempty for el in group)]  # prázdné se nevykreslují
+                                                           "stroke-width": "1", "fill-opacity": "1",
+                                                           "stroke-opacity": "1"}))
+            if mode == "elements":
+                self._root, self._elements = root, self._drawables
+                if self._pass_of is None or len(self._pass_of) != len(self._elements):
+                    self._pass_of = _color_passes(self._boxes(root))
+                    self._pass_cache = {}
+                self._passes = max(self._pass_of, default=-1) + 1
             self._built[mode] = (self.tree, ET.tostring(root, encoding="unicode"), self._order)
         self.tree, self.id_text, self._order = self._built[mode]
 
-    @staticmethod
-    def _layer_members(root):
-        """Prvky nejvyšší úrovně rozdělené do vrstev podle pořadí v dokumentu."""
-        members, run = [], None
-        for child in root:
-            tag = _local(child.tag) if isinstance(child.tag, str) else ""
-            if not tag or tag in SKIP:
-                continue
-            if tag in ("g", "a"):
-                members.append([child])
-                run = None
-            else:
-                if run is None:
-                    run = []
-                    members.append(run)
-                run.append(child)
-        return members
+    def _boxes(self, root):
+        """Ohraničující obdélníky prvků včetně obrysu (v pořadí prvků). Co se nedá změřit (text),
+        zabírá celou plochu, takže se s ničím nepoplete."""
+        boxes = [None] * len(self._drawables)
+        try:
+            doc = SvgDoc.parse(io.StringIO(ET.tostring(root, encoding="unicode")), reify=True)
+            for element in doc.elements():
+                number = (getattr(element, "values", None) or {}).get("data-n")
+                if number is None or type(element).__name__ in ("Text", "Image", "SVGImage"):
+                    continue
+                try:
+                    box = element.bbox(with_stroke=True)
+                except Exception:
+                    continue
+                if box is not None and all(v is not None and np.isfinite(v) for v in box):
+                    boxes[int(number)] = tuple(float(v) for v in box)
+        except Exception:
+            pass
+        known = [b for b in boxes if b is not None]
+        if not known:
+            return [(0.0, 0.0, 1.0, 1.0)] * len(boxes)
+        page = (min(b[0] for b in known), min(b[1] for b in known),
+                max(b[2] for b in known), max(b[3] for b in known))
+        pad = 0.002 * max(page[2] - page[0], page[3] - page[1], 1e-9)
+        return [(b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad) if b else page for b in boxes]
 
-    def _layer_text(self, index):
-        """Identifikační kopie dokumentu, ve které je jen vrstva číslo index (ostatní jsou odstraněné,
-        takže se text rychleji zpracovává)."""
-        if index not in self._layer_cache:
-            root = self._root
-            position = {id(el): i for i, el in enumerate(root)}
-            hidden = sorted((position[id(el)], el) for j, group in enumerate(self._members)
-                            if j != index for el in group)
-            for _, el in hidden:
-                root.remove(el)
-            self._layer_cache[index] = ET.tostring(root, encoding="unicode")
-            for position, el in hidden:  # vrácení na původní místa (vzestupně podle pozice)
-                root.insert(position, el)
-        return self._layer_cache[index]
+    def _pass_text(self, number):
+        """Identifikační kopie dokumentu, ve které jsou vidět jen prvky jednoho průchodu."""
+        if number not in self._pass_cache:
+            touched = []
+            for element, element_pass in zip(self._elements, self._pass_of):
+                if element_pass != number:
+                    touched.append((element, element.get("style")))
+                    element.set("style", (element.get("style") or "") + ";display:none")
+            self._pass_cache[number] = ET.tostring(self._root, encoding="unicode")
+            for element, old in touched:
+                element.set("style", old) if old is not None else element.attrib.pop("style", None)
+        return self._pass_cache[number]
 
     def _leaf(self, name, parent, paint, fill, stroke, unique):
         """Uzel stromu pro prvek; při třídění podle vzhledu sdílejí uzel všechny prvky se stejným vzhledem."""
@@ -255,7 +293,8 @@ class SvgSource:
                 if not node.children:
                     parent.children.remove(node)
                 continue
-            if tag in ("use", "image"):  # vložený obrázek = jedna plocha
+            image = tag in ("use", "image")
+            if image:  # vložený obrázek = jedna plocha (celý obdélník)
                 if not (child.get("width") and child.get("height")):
                     continue
                 href = child.get(f"{{{XLINK}}}href") or child.get("href") or ""
@@ -270,12 +309,13 @@ class SvgSource:
                 continue
             if not (fill or stroke):
                 continue
-            node = self._leaf(base, parent, paint, fill, stroke, id(child) if tag in ("use", "image") else None)
+            node = self._leaf(base, parent, paint, fill, stroke, id(child) if image else None)
             self._order.append((node.fill_id, node.stroke_id))  # pořadí kreslených prvků
-            self._nonempty.add(self._top_of.get(id(child)))
-            node.image = node.image or tag in ("use", "image")
-            if tag in ("use", "image"):
+            node.image = node.image or image
+            if image:
                 node.href = href[:80]
+            child.set("data-n", str(len(self._drawables)))  # číslo prvku pro měření obdélníků
+            self._drawables.append(child)
             _clean(child, {"fill": _hex(node.fill_id), "stroke": _hex(node.stroke_id),
                            "fill-opacity": "1", "stroke-opacity": "1"})
 
@@ -309,23 +349,24 @@ class SvgSource:
         return labels
 
     def rasters(self, width, height):
-        """Barevný rastr a rastry vrstev (číslo prvku stromu 'elements', -1 = nic) v pracovním rozlišení."""
+        """Barevný rastr a rastry průchodů (číslo prvku, -1 = nic) v pracovním rozlišení. V jednom průchodu
+        se prvky nepřekrývají, takže žádný prvek nechybí jen proto, že je nad ním jiný."""
         self._use("elements")
         count = len(self.tree.leaves)
         rgba = self._draw(self.text, width, height, 0, height)
         stack, self._active = [], []
-        for index in self._used:
-            labels = self.render_labels(width, height, 0, height, 0, None, self._layer_text(index), count)
-            if (labels >= 0).any():  # prázdné vrstvy se vynechají
+        for number in range(self._passes):
+            labels = self.render_labels(width, height, 0, height, 0, None, self._pass_text(number), count)
+            if (labels >= 0).any():  # prázdné průchody se vynechají
                 stack.append(labels)
-                self._active.append(index)
+                self._active.append(number)
         return rgba, stack
 
     def layer_labels(self, width, total_height, y0, y1):
-        """Pruhy rastrů neprázdných vrstev (číslo prvku stromu 'elements')."""
+        """Pruhy rastrů neprázdných průchodů (číslo prvku)."""
         count = len(self._built["elements"][0].leaves)
-        return [self.render_labels(width, total_height, y0, y1, 0, None, self._layer_text(i), count)
-                for i in self._active]
+        return [self.render_labels(width, total_height, y0, y1, 0, None, self._pass_text(number), count)
+                for number in self._active]
 
     def broken_images(self, rgba, stack):
         """Obrázky, které se nevykreslily (na jejich ploše nic není vidět): [(název, začátek odkazu)]."""
@@ -357,26 +398,39 @@ class SvgSource:
         return mapping
 
     def group_labels(self, mode, rgba, stack):
-        """Skupiny pro zvolený způsob ("elements", "appearance", "colors") z hotových rastrů vrstev,
-        bez dalšího vykreslování. Vrací (skupiny podle viditelného prvku, typická barva skupin, vrstvy)."""
+        """Skupiny pro zvolený způsob ("elements", "appearance", "colors") z hotových rastrů průchodů,
+        bez dalšího vykreslování. Vrací (skupina nejvýše položeného prvku, typická barva skupin, rastry
+        průchodů s čísly prvků). Převod prvek -> skupina a pořadí prvků jsou v self.lookup a self.zrank."""
         self.mode = mode
         if mode != "colors":  # strom se postaví znovu, ruční úpravy a rozdělené obrázky zanikají
             self._built.pop(mode, None)
             self.classified = False
         if mode == "colors":
             layers = [self._palette_groups(rgba)]
-        elif mode == "appearance":
-            mapping = self.appearance_map()
-            layers = [np.where(ids >= 0, mapping[ids.clip(0)], -1).astype(np.int32) for ids in stack]
-            self._use("appearance")
+            self.lookup = np.arange(len(self.palette), dtype=np.int32)
         else:
-            self._use("elements")
+            self._use(mode)
+            if mode == "appearance":
+                self.lookup = self.appearance_map()
+                self._use("appearance")
+            else:
+                self.lookup = np.arange(len(self.tree.leaves), dtype=np.int32)
             layers = stack
-        labels = layers[0]
-        for layer in layers[1:]:  # horní vrstva přepisuje dolní
-            labels = np.where(layer >= 0, layer, labels)
+        self.zrank = np.arange(len(self.lookup), dtype=np.int32)
+        labels = self._top_groups(layers)
         count = len(self.palette) if mode == "colors" else len(self.tree.leaves)
         return labels, self._mean_colors(labels, rgba, count), layers
+
+    def _top_groups(self, layers):
+        """Skupina nejvýše položeného prvku v každém pixelu (-1 = nic)."""
+        order, table = np.append(self.zrank, -1), np.append(self.lookup, -1)
+        best = layers[0]
+        best_order = order[best]
+        for layer in layers[1:]:
+            layer_order = order[layer]
+            higher = layer_order > best_order
+            best, best_order = np.where(higher, layer, best), np.where(higher, layer_order, best_order)
+        return table[best].astype(np.int32)
 
     def _palette_groups(self, rgba):
         """Skupiny podle barev zapsaných v SVG (výplň a obrys); ostatní barvy se přiřadí nejbližší."""
@@ -424,12 +478,8 @@ class SvgSource:
         return labels
 
     def strip(self, width, total_height, y0, y1):
-        """Barevný obrázek a vrstvy skupin pro řádky y0..y1 podle zvoleného způsobu skupin."""
+        """Barevný obrázek a rastry průchodů (čísla prvků) pro řádky y0..y1 podle zvoleného způsobu skupin."""
         rgba = self.render(width, total_height, y0, y1)
         if self.mode == "colors":
             return rgba, [self._by_palette(rgba)]
-        layers = self.layer_labels(width, total_height, y0, y1)
-        if self.mode == "appearance":
-            mapping = self.appearance_map()
-            layers = [np.where(ids >= 0, mapping[ids.clip(0)], -1).astype(np.int32) for ids in layers]
-        return rgba, layers
+        return rgba, self.layer_labels(width, total_height, y0, y1)

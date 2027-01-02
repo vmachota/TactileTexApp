@@ -19,7 +19,8 @@ class RasterSource:
         self.width_mm, self.height_mm = float(self.width_px), float(self.height_px)
         self.rgba = rgba
         self._rgba, self._labels = [rgba], []  # úrovně pyramidy: 0 = plné rozlišení
-        self._stack = None  # vrstvy skupin (u SVG), jinak None
+        self._stack = None  # rastry průchodů s čísly prvků (u SVG), jinak None
+        self.lookup = self.zrank = None  # číslo prvku -> skupina, pořadí prvků nad sebou (u SVG)
         self._lock = threading.Lock()
 
     @property
@@ -33,8 +34,17 @@ class RasterSource:
     def stack(self):
         return self._stack
 
-    def set_stack(self, stack):
-        self._stack = stack
+    def set_stack(self, stack, lookup=None, zrank=None):
+        self._stack = list(stack) if stack else None  # nový seznam, pole zůstávají sdílená
+        self.lookup, self.zrank = lookup, zrank
+
+    def add_elements(self, groups, order):
+        """Přidá nové prvky (po rozdělení obrázku do skupin): jejich skupiny a pořadí nad sebou.
+        Vrací číslo prvního nového prvku."""
+        first = len(self.lookup)
+        self.lookup = np.append(self.lookup, groups).astype(np.int32)
+        self.zrank = np.append(self.zrank, [order] * len(groups)).astype(np.int32)
+        return first
 
     def stack_region(self, width, height, x0, y0, x1, y1):
         """Vrstvy skupin pro obdélník [x0:x1, y0:y1] obrazu width × height (nejbližší pixel) nebo None."""

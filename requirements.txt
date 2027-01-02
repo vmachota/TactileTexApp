@@ -6,3 +6,4 @@ resvg_py
 pypng
 pyqtgraph
 PyOpenGL
+svgelements
